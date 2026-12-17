@@ -117,6 +117,8 @@ bckhwp 레포 `src/BckHwpMcp/McpClientRegistration.cs`의 사본입니다
   `allow_render_diff`·`allow_missing_fonts`로 허락하면 진행하고 json에 남깁니다. 차트의 엑셀 자료·가려진 그림·바깥 링크·OLE·숨긴 도형·문서 속성은
   지우지 않고 결과에 알립니다(json에는 경로와 속성 값을 뺍니다). json은 쪽마다 다른 것을 `slides` 배열에 두어, 쪽 범위를 받게 되어도 모양이 같습니다.
   실제 PowerPoint 시험은 `BckPPT.Tests/ExportFigureLiveTests.cs` 머리말을 보세요.
+- `export_figure`의 알려진 제한 — 다음은 실제 PowerPoint로 확인하지 못했습니다(2.2.30): 매크로가 든 `.pptm`, 권한(IRM)이 걸린 문서,
+  쓰기 암호만 걸린 `.ppt`(암호 창이 뜰 수 있습니다), OneDrive에서 연 문서, PowerPoint가 대화상자에서 끝내 응답하지 않는 경우(강제로 끄지 않습니다).
 - 그림: `add_picture`(칸에 cover·contain·stretch, crop 비율), `add_pictures_in_box`(칸을 n등분해 나란히,
   `rows`·`columns` 격자, 「[그림 삽입]」 글상자 자리에 바꿔 넣기), `replace_picture`(같은 자리·크기·Z순서·이름).
   자르기는 PowerPoint 자르기라 원본이 남습니다. `focus`·`zoom`으로 보여 줄 부분을 고르고, `set_picture_crop`으로
