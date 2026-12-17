@@ -196,6 +196,76 @@ public sealed class ExportFigureTests : IDisposable
         static void Feed(OpenXmlPart part, string xml) => part.FeedData(new MemoryStream(System.Text.Encoding.UTF8.GetBytes(xml)));
     }
 
+    [Fact]
+    public void 동영상과_소리와_애니메이션과_쪽_사이_링크를_알린다()
+    {
+        string path = Path.Combine(_dir, "media.pptx");
+        File.Copy(Fixture, path);
+        const string ns = "xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
+        static string Shape(int id, string name, string link) =>
+            $"<p:sp {ns}><p:nvSpPr><p:cNvPr id=\"{id}\" name=\"{name}\">{link}</p:cNvPr><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/></p:sp>";
+        static string Target(string element, int id) => $"<p:{element}><p:cBhvr><p:cTn/><p:tgtEl><p:spTgt spid=\"{id}\"/></p:tgtEl></p:cBhvr></p:{element}>";
+        using (var document = PresentationDocument.Open(path, true))
+        {
+            var slide = document.PresentationPart!.SlideParts.First();
+            var video = document.CreateMediaDataPart("video/mp4", ".mp4");
+            video.FeedData(new MemoryStream(new byte[3 << 20]));
+            slide.AddVideoReferenceRelationship(video, "rVideo");
+            slide.AddMediaReferenceRelationship(video, "rMedia");
+            var sound = document.CreateMediaDataPart("audio/wav", ".wav");
+            sound.FeedData(new MemoryStream(new byte[2048]));
+            slide.AddAudioReferenceRelationship(sound, "rSound");
+            var tree = slide.Slide.CommonSlideData!.ShapeTree!;
+            tree.AppendChild(new DocumentFormat.OpenXml.Presentation.Picture(
+                $"<p:pic {ns}><p:nvPicPr><p:cNvPr id=\"910\" name=\"시연 영상\"/><p:cNvPicPr/><p:nvPr><a:videoFile r:link=\"rVideo\"/></p:nvPr></p:nvPicPr><p:blipFill/><p:spPr/></p:pic>"));
+            foreach (var xml in new[]
+            {
+                Shape(911, "목차로", "<a:hlinkClick r:id=\"\" action=\"ppaction://hlinksldjump\"/>"),
+                Shape(912, "다음", "<a:hlinkClick r:id=\"\" action=\"ppaction://hlinkshowjump?jump=nextslide\"/>"),
+                Shape(913, "끝내기", "<a:hlinkClick r:id=\"\" action=\"ppaction://hlinkshowjump?jump=endshow\"/>"),
+            }) tree.AppendChild(new DocumentFormat.OpenXml.Presentation.Shape(xml));
+            slide.Slide.Transition = new DocumentFormat.OpenXml.Presentation.Transition(
+                $"<p:transition {ns}><p:sndAc><p:stSnd><p:snd r:embed=\"rSound\" name=\"박수.wav\"/></p:stSnd></p:sndAc></p:transition>");
+            slide.Slide.Timing = new DocumentFormat.OpenXml.Presentation.Timing(
+                $"<p:timing {ns}><p:tnLst><p:par><p:cTn><p:childTnLst>{Target("set", 911)}{Target("animEffect", 911)}{Target("set", 912)}{Target("cmd", 910)}</p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>");
+        }
+
+        var left = FigurePackage.ReadLeftovers(path);
+        Assert.Equal(("시연 영상", "동영상 3.0MB"), Only("embedded_video"));   // 관계가 둘이어도 한 번
+        Assert.Equal(("박수.wav", "소리 2KB"), Only("embedded_audio"));
+        Assert.Equal(("애니메이션", "애니메이션 개체 2개"), Only("animation"));   // 동영상 재생은 세지 않는다
+        int first;
+        using (var document = PresentationDocument.Open(path, false))
+        {
+            var presentation = document.PresentationPart!;
+            string part = presentation.GetIdOfPart(presentation.SlideParts.First());
+            first = (int)presentation.Presentation.SlideIdList!.Elements<DocumentFormat.OpenXml.Presentation.SlideId>().Single(s => s.RelationshipId == part).Id!.Value;
+        }
+        Assert.Equal(["목차로", "다음"], FigurePackage.ReadSlideLinks(path, [first]).Select(l => l.Name));
+
+        (string, string) Only(string kind) { var l = Assert.Single(left, l => l.Kind == kind); return (l.Name, l.ManifestDetail); }
+    }
+
+    [Fact]
+    public void 동영상만_있는_쪽은_애니메이션으로_알리지_않는다()
+    {
+        string path = Path.Combine(_dir, "play.pptx");
+        File.Copy(Fixture, path);
+        using (var document = PresentationDocument.Open(path, true))
+            document.PresentationPart!.SlideParts.First().Slide.Timing = new DocumentFormat.OpenXml.Presentation.Timing(
+                "<p:timing xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"><p:tnLst><p:video><p:cMediaNode><p:cTn/><p:tgtEl><p:spTgt spid=\"4\"/></p:tgtEl></p:cMediaNode></p:video></p:tnLst></p:timing>");
+        Assert.DoesNotContain(FigurePackage.ReadLeftovers(path), l => l.Kind == "animation");
+    }
+
+    [Fact]
+    public void 뺀_내장_글꼴과_끊긴_링크를_json에_적는다()
+    {
+        _ppt.OnExtractFigure = r => Extract(r) with { RemovedFonts = ["사내 글꼴"], SlideLinks = [new("slide_link", 1, "목차로", "설명", "다른 쪽으로 가는 링크")] };
+        var json = JsonNode.Parse(File.ReadAllText(Export(Options()).JsonPath))!;
+        Assert.Equal("사내 글꼴", Assert.Single(json["fonts_removed"]!.AsArray())!.GetValue<string>());
+        Assert.Equal("목차로", Assert.Single(json["leftovers"]!.AsArray(), l => l!["kind"]!.GetValue<string>() == "slide_link")!["name"]!.GetValue<string>());
+    }
+
     [Theory]
     [InlineData("Server 1", true, false)]
     [InlineData("서버", false, true)]

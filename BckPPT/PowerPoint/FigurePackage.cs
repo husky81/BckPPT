@@ -142,6 +142,27 @@ public static partial class FigurePackage
         return result;
     }
 
+    /// <summary>
+    /// 고른 쪽(SlideID)에서 다른 쪽으로 가는 링크. 쪽을 지우기 전의 사본에서 읽는다 —
+    /// 가리키던 쪽을 지우면 PowerPoint가 「동작 없음」으로 바꿔 나중에는 링크였는지 알 수 없다(2026-12-17 실측).
+    /// </summary>
+    public static IReadOnlyList<FigureLeftover> ReadSlideLinks(string pptxPath, IReadOnlyList<int> slideIds)
+    {
+        using var document = PresentationDocument.Open(pptxPath, false);
+        var presentation = document.PresentationPart!;
+        var relationships = Load(presentation).Descendants(P + "sldId").ToDictionary(e => (int)e.Attribute("id")!, e => (string)e.Attribute(R + "id")!);
+        var found = new List<FigureLeftover>();
+        for (int i = 0; i < slideIds.Count; i++)
+        {
+            if (!relationships.TryGetValue(slideIds[i], out var relationship)) continue;
+            foreach (var part in Reachable(presentation.GetPartById(relationship)).Where(IsDrawingXml))
+                foreach (var link in Load(part).Descendants().Where(e => e.Name.Namespace == A && e.Name.LocalName is "hlinkClick" or "hlinkHover" or "hlinkMouseOver"))
+                    if (SlideJump().IsMatch((string?)link.Attribute("action") ?? ""))
+                        found.Add(new("slide_link", i + 1, ShapeName(link), "다른 쪽으로 가는 링크(한 쪽만 남아 동작하지 않음)", "다른 쪽으로 가는 링크"));
+        }
+        return found.Distinct().ToList();
+    }
+
     // ── 남는 정보 ─────────────────────────────────────────────
 
     public static IReadOnlyList<FigureLeftover> ReadLeftovers(string pptxPath)
@@ -172,7 +193,8 @@ public static partial class FigurePackage
             if (child.OpenXmlPart is not (EmbeddedPackagePart or EmbeddedObjectPart)) continue;
             if (isChart)
             {
-                string size = FormatSize(child.OpenXmlPart);
+                using var data = child.OpenXmlPart.GetStream(FileMode.Open, FileAccess.Read);
+                string size = FormatSize(data);
                 found.Add(new("chart_data", slide, "차트", $"차트에 든 엑셀 전체 자료({size})", $"엑셀 자료 {size}"));
             }
         }
@@ -191,6 +213,13 @@ public static partial class FigurePackage
         if (!IsDrawingXml(part)) return;
 
         var xml = Load(part);
+        ReadMedia(part, slide, xml, found);
+        // 동영상·소리만 있어도 재생 시간표(p:timing)는 생긴다. 개체를 나타내거나 움직이는 것만 센다.
+        int animated = xml.Descendants(P + "timing").Descendants()
+            .Where(e => e.Name.Namespace == P && e.Name.LocalName is "set" or "anim" or "animClr" or "animEffect" or "animMotion" or "animRot" or "animScale")
+            .SelectMany(e => e.Descendants(P + "spTgt")).Select(t => (string?)t.Attribute("spid")).Distinct().Count();
+        if (animated > 0)
+            found.Add(new("animation", slide, "애니메이션", $"움직이거나 나타나고 사라지는 개체 {animated}개", $"애니메이션 개체 {animated}개"));
         foreach (var source in xml.Descendants(A + "srcRect"))
         {
             var cut = new (string Name, string Label)[] { ("l", "왼쪽"), ("t", "위"), ("r", "오른쪽"), ("b", "아래") }
@@ -222,6 +251,25 @@ public static partial class FigurePackage
             bool web = uri.IsAbsoluteUri && uri.Scheme is "http" or "https" or "mailto";
             string shown = web ? uri.Scheme is "mailto" ? "메일 주소" : uri.Host : Path.GetFileName(target.TrimEnd('/', '\\'));
             found.Add(new("external_link", slide, shown, $"{kind} → {target}", kind));
+        }
+    }
+
+    /// <summary>파일에 든 동영상·소리. 잘라 보여도 원래 길이 전체가 들어 있다. 바깥 파일로 이은 것은 external_link로 나온다.</summary>
+    private static void ReadMedia(OpenXmlPart part, int slide, XDocument xml, List<FigureLeftover> found)
+    {
+        // 동영상 하나를 video와 media 두 관계가 함께 가리킨다.
+        foreach (var media in part.DataPartReferenceRelationships.GroupBy(r => r.DataPart.Uri))
+        {
+            var data = media.First().DataPart;
+            bool audio = data.ContentType.StartsWith("audio/", StringComparison.OrdinalIgnoreCase) || media.Any(r => r is AudioReferenceRelationship);
+            string label = audio ? "소리" : "동영상";
+            var ids = media.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+            var user = xml.Descendants().FirstOrDefault(e => e.Attributes().Any(a => a.Name.Namespace == R && ids.Contains(a.Value)));
+            string name = user is null ? label
+                : (string?)user.Attribute("name") ?? (user.Ancestors().Any(a => a.Name == P + "cSld") ? ShapeName(user) : label);
+            using var stream = data.GetStream(FileMode.Open, FileAccess.Read);
+            string size = FormatSize(stream);
+            found.Add(new(audio ? "embedded_audio" : "embedded_video", slide, name, $"파일에 든 {label} 전체({size})", $"{label} {size}"));
         }
     }
 
@@ -260,7 +308,8 @@ public static partial class FigurePackage
         {
             if (seen.Contains(part)) continue;
             seen.Add(part);
-            foreach (var child in part.Parts) queue.Enqueue(child.OpenXmlPart);
+            foreach (var child in part.Parts)
+                if (child.OpenXmlPart is not SlidePart) queue.Enqueue(child.OpenXmlPart);   // 다른 쪽으로 가는 링크를 따라가지 않는다
         }
         return seen;
     }
@@ -279,11 +328,11 @@ public static partial class FigurePackage
         element.Ancestors().Select(a => a.Elements().FirstOrDefault(e => e.Name.Namespace == P && e.Name.LocalName.StartsWith("nv", StringComparison.Ordinal))
             ?.Element(P + "cNvPr")).FirstOrDefault(e => e is not null)?.Attribute("name")?.Value ?? "배경";
 
-    private static string FormatSize(OpenXmlPart part)
-    {
-        using var stream = part.GetStream(FileMode.Open, FileAccess.Read);
-        return $"{Math.Max(1, stream.Length / 1024)}KB";
-    }
+    private static string FormatSize(Stream stream) => stream.Length >= 1 << 20
+        ? $"{stream.Length / 1048576.0:0.0}MB" : $"{Math.Max(1, stream.Length / 1024)}KB";
+
+    [GeneratedRegex(@"^ppaction://(hlinksldjump|customshow|hlinkshowjump\?jump=(?!endshow))", RegexOptions.IgnoreCase)]
+    private static partial Regex SlideJump();
 
     [GeneratedRegex(@"(^|[^A-Za-z])[A-Za-z]:\\|\\\\[^\\\s]+\\|file:///", RegexOptions.IgnoreCase)]
     private static partial Regex LocalPath();

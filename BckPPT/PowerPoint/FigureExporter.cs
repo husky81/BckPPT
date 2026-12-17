@@ -62,7 +62,7 @@ public sealed class FigureExporter(IPptComService ppt, Func<string, bool>? isFon
             var differences = made.Pages.Select(p => RenderComparer.Compare(p.SourcePng, p.FigurePng, made.SlideWidth, made.SlideHeight)).ToList();
             Refuse(options, made, missing, differences);
 
-            var leftovers = FigurePackage.ReadLeftovers(made.PptxPath);
+            IReadOnlyList<FigureLeftover> leftovers = [.. made.SlideLinks, .. FigurePackage.ReadLeftovers(made.PptxPath)];
             Size size;
             using (var image = Image.FromFile(made.Pages[0].FigurePng)) size = image.Size;
             string manifest = Path.Combine(work, "manifest.json");
@@ -113,7 +113,7 @@ public sealed class FigureExporter(IPptComService ppt, Func<string, bool>? isFon
         {
             if (differences[i] is not { } d || options.AllowRenderDiff) continue;
             string cause = FigurePackage.HasSlideNumber(made.PptxPath)
-                ? " 쪽 번호 자리표시자가 있습니다 — 한 쪽만 남으면 번호가 1이 됩니다." : "";
+                ? " 쪽 번호 자리표시자가 있습니다 — 번호가 원래와 다르게 찍혔을 수 있습니다." : "";
             reasons.Add($"떼어 낸 쪽의 모양이 원래 {made.Pages[i].OriginSlide}쪽과 다릅니다: 왼쪽 {d.Left}·위 {d.Top}에서 {d.Width}×{d.Height}pt 안, " +
                         $"픽셀 {d.DifferentPixels:N0}개({d.Ratio:P3}).{cause} 사용자가 괜찮다고 하면 allow_render_diff=true로 다시 부르세요.");
         }
@@ -159,6 +159,7 @@ public sealed class FigureExporter(IPptComService ppt, Func<string, bool>? isFon
             ["png_sha256"] = slides[0]!["png"]!["sha256"]!.GetValue<string>(),
             ["slide_size_pt"] = new JsonArray(Math.Round(made.SlideWidth, 2), Math.Round(made.SlideHeight, 2)),
             ["fonts_missing"] = new JsonArray(missing.Select(f => (JsonNode)f.FontName).ToArray()),
+            ["fonts_removed"] = new JsonArray(made.RemovedFonts.Select(f => (JsonNode)f).ToArray()),
             ["renderer"] = $"powerpoint/{made.PowerPointVersion} bckppt/{ProductVersion()}",
             ["rendered_at"] = DateTimeOffset.Now.ToString("yyyy-MM-ddTHH:mm:sszzz", CultureInfo.InvariantCulture),
             ["origin"] = new JsonObject

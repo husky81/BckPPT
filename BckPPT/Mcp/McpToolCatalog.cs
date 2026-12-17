@@ -90,9 +90,9 @@ public sealed class McpToolCatalog
         Add("export_figure",
             "한 쪽을 떼어 1쪽짜리 PPTX와 그것을 구운 PNG·PDF·기록(json)을 한 벌로 만든다. 셀독스 그림처럼 원본 PPT를 함께 보관할 때 쓴다. " +
             "열린 문서는 저장 안 한 고침까지 담고, 원래 문서는 고치거나 저장하지 않는다. 발표자 노트·댓글·쓰지 않는 마스터와 레이아웃은 뺀다. " +
-            "이 PC에 없는 글꼴이 있거나 떼어 낸 모양이 원래 쪽과 다르면(예: 쪽 번호가 1로 바뀜) 파일을 남기지 않고 멈춘다 — " +
+            "이 PC에 없는 글꼴이 있거나 떼어 낸 모양이 원래 쪽과 다르면(쪽 번호는 원래 번호로 맞춘다) 파일을 남기지 않고 멈춘다 — " +
             "allow_ 인자는 그 이유를 사용자에게 알리고 허락받은 뒤에만 준다. " +
-            "결과의 「남아 있는 정보」(차트의 엑셀 자료·가려진 그림·바깥 링크·작성자 등)는 지우지 않으니 사용자에게 전한다",
+            "결과의 「남아 있는 정보」(차트의 엑셀 자료·동영상·소리·애니메이션·다른 쪽으로 가는 링크·가려진 그림·바깥 링크·작성자 등)는 지우지 않으니 사용자에게 전한다",
             WithFile(new JsonObject
             {
                 ["type"] = "object",
@@ -842,6 +842,8 @@ public sealed class McpToolCatalog
         if (r.MissingFonts.Count > 0)
             text.AppendLine($"- 주의: 없는 글꼴이 다른 글꼴로 그려졌습니다(허락받음): {string.Join(", ", r.MissingFonts.Select(f => f.FontName))}");
         foreach (var note in made.Notes) text.AppendLine($"- {note}");
+        if (r.Leftovers.Any(l => l.Kind == "animation"))
+            text.AppendLine("- 주의: 애니메이션이 있는 쪽입니다. 차례로 나타나거나 사라지는 개체가 그림 한 장에 모두 겹쳐 그려질 수 있으니 결과 그림을 확인하세요.");
         if (r.Leftovers.Count > 0)
         {
             text.AppendLine("남아 있는 정보(지우지 않음 — 파일을 남에게 주기 전에 확인. 작성자·제목은 PDF에도 들어 있음):");

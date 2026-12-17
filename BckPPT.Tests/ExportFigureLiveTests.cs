@@ -79,8 +79,8 @@ public sealed class ExportFigureLiveTests
                 Assert.All(pdf.GetPage(1).Letters, l => Assert.Matches(@"^[A-Z]{6}\+", l.FontName));   // 글꼴 일부를 파일에 넣은 표시
             }
 
-            // 쪽 번호가 1로 바뀌는 쪽, 없는 글꼴을 쓰는 쪽은 멈추고, 허락하면 진행한다.
-            foreach (var (slide, name, reason, allow) in new[] { (3, "번호", "쪽 번호", "allow_render_diff"), (4, "글꼴", "BckPPT 없는 글꼴", "allow_missing_fonts") })
+            // 없는 글꼴을 쓰는 쪽은 멈추고, 허락하면 진행한다. 쪽 번호는 원래대로 나온다(ExportFigure_KeepsNumbersAndReportsMedia).
+            foreach (var (slide, name, reason, allow) in new[] { (4, "글꼴", "BckPPT 없는 글꼴", "allow_missing_fonts") })
             {
                 var refused = await Call(Args(slide, name));
                 Assert.False(refused.Ok);
@@ -92,7 +92,6 @@ public sealed class ExportFigureLiveTests
                 var allowed = await Call(args);
                 Assert.True(allowed.Ok, allowed.Text);
             }
-            Assert.NotNull(JsonNode.Parse(File.ReadAllText(Out("번호.json")))!["slides"]![0]!["render_diff"]);
 
             var extras = await Call(Args(5, "남는정보"));
             Assert.True(extras.Ok, extras.Text);
@@ -167,9 +166,12 @@ public sealed class ExportFigureLiveTests
         PptDiagnosticLog.Directory = Path.Combine(dir, "logs");
         _server = new McpServer(new McpToolCatalog(new PptComService()));
         string output = Path.Combine(dir, $"cold-{DateTime.Now:HHmmss}");
-        foreach (var (slide, ok) in new[] { (2, true), (99, false) })   // 성공할 때와 실패할 때
+        string media = Path.Combine(dir, "media-deck.pptx");   // ExportFigure_KeepsNumbersAndReportsMedia가 만든 「시작1.pptx」의 사본(있으면)
+        var cases = new List<(string File, int Slide, bool Ok)> { (Path.Combine(dir, "figure-deck.pptx"), 2, true), (Path.Combine(dir, "figure-deck.pptx"), 99, false) };
+        if (File.Exists(media)) cases.Add((media, 5, true));
+        foreach (var (file, slide, ok) in cases)   // 성공할 때, 실패할 때, 동영상이 있을 때
         {
-            var made = await Call(new() { ["file"] = Path.Combine(dir, "figure-deck.pptx"), ["slide"] = slide, ["output_dir"] = output, ["name"] = $"꺼짐{slide}" });
+            var made = await Call(new() { ["file"] = file, ["slide"] = slide, ["output_dir"] = output, ["name"] = $"꺼짐{slide}" });
             Assert.True(made.Ok == ok, made.Text);
             Assert.DoesNotContain("끄지", made.Text);
             var watch = Stopwatch.StartNew();
@@ -177,8 +179,93 @@ public sealed class ExportFigureLiveTests
             Assert.Empty(Process.GetProcessesByName("POWERPNT"));
             _log.AppendLine($"PowerPoint 끝남: {watch.ElapsedMilliseconds}ms");
         }
-        Assert.Equal(4, Directory.GetFiles(output).Length);
+        Assert.Equal(4 * cases.Count(c => c.Ok), Directory.GetFiles(output).Length);
         await File.WriteAllTextAsync(Path.Combine(dir, "figure-cold.log"), _log.ToString());
+    }
+
+    /// <summary>
+    /// 쪽 번호가 원래대로 나오는지, 동영상·소리·애니메이션·쪽 사이 링크를 알리는지. 창을 띄우지 않고, PowerPoint가 꺼져 있을 때만 돈다.
+    /// BCKPPT_LIVE_FIGURE_NUMBERS=1. 폴더에 sample.avi(아무 짧은 동영상)와 sample.wav가 있어야 한다.
+    /// 한 번 만든 「시작1.pptx」를 media-deck.pptx로 복사해 두면 동영상을 다시 넣지 않고, ExportFigure_StartsAndQuitsPowerPoint도 그것을 함께 본다.
+    /// </summary>
+    [Fact]
+    public async Task ExportFigure_KeepsNumbersAndReportsMedia()
+    {
+        var dir = Environment.GetEnvironmentVariable("BCKPPT_LIVE_FIGURE");
+        if (string.IsNullOrEmpty(dir) || Environment.GetEnvironmentVariable("BCKPPT_LIVE_FIGURE_NUMBERS") != "1") return;
+        Assert.Empty(Process.GetProcessesByName("POWERPNT"));
+        PptDiagnosticLog.Directory = Path.Combine(dir, "logs");
+        string run = Directory.CreateDirectory(Path.Combine(dir, $"numbers-{DateTime.Now:HHmmss}")).FullName, output = Path.Combine(run, "out");
+        string one = Path.Combine(run, "시작1.pptx"), eleven = Path.Combine(run, "시작11.pptx");
+        _server = new McpServer(new McpToolCatalog(new PptComService()));
+        dynamic app = Activator.CreateInstance(Type.GetTypeFromProgID("PowerPoint.Application")!)!;
+        using var started = Process.GetProcessesByName("POWERPNT").Single();
+        try
+        {
+            string prepared = Path.Combine(dir, "media-deck.pptx");
+            bool insert = !File.Exists(prepared);
+            dynamic prs = app.Presentations.Open(insert ? Path.Combine(dir, "figure-deck.pptx") : prepared, -1, -1, 0);
+            try
+            {
+                if (insert) AddMedia(prs, dir);
+                prs.SaveAs(one, 24);
+                prs.PageSetup.FirstSlideNumber = 11;
+                prs.SaveAs(eleven, 24);
+            }
+            finally { prs.Saved = -1; prs.Close(); }
+
+            foreach (var (file, name, number) in new[] { (one, "번호1", "3"), (eleven, "번호11", "13") })
+            {
+                var made = await Call(new() { ["file"] = file, ["slide"] = 3, ["output_dir"] = output, ["name"] = name });
+                Assert.True(made.Ok, made.Text);
+                Assert.Contains("렌더가 같습니다", made.Text);
+                using var pdf = PdfDocument.Open(Path.Combine(output, name + ".pdf"));
+                Assert.Equal(number, Regex.Match(pdf.GetPage(1).Text, @"\d+").Value);
+            }
+
+            var media = await Call(new() { ["file"] = one, ["slide"] = 5, ["output_dir"] = output, ["name"] = "매체" });
+            Assert.True(media.Ok, media.Text);
+            using (var zip = ZipFile.OpenRead(Path.Combine(output, "매체.pptx")))
+                foreach (var entry in zip.Entries.Where(e => Regex.IsMatch(e.FullName, "slides/(_rels/)?slide|media/")))
+                {
+                    _log.AppendLine($"{entry.FullName} {entry.Length}");
+                    if (entry.FullName.Contains("media/")) continue;
+                    using var reader = new StreamReader(entry.Open());
+                    foreach (Match link in Regex.Matches(reader.ReadToEnd(), "<a:hlink[^>]*>|<Relationship [^>]*>")) _log.AppendLine("  " + link.Value);
+                }
+            Assert.Contains("결과 그림을 확인하세요", media.Text);
+            string manifest = File.ReadAllText(Path.Combine(output, "매체.json"));
+            _log.AppendLine(manifest);
+            foreach (var kind in new[] { "embedded_video", "embedded_audio", "animation", "slide_link" }) Assert.Contains($"\"{kind}\"", manifest);
+            foreach (var name in new[] { "목차로", "다음으로" }) Assert.Contains(name, media.Text);   // 지운 쪽을 가리키던 것과 「다음 쪽」
+        }
+        finally
+        {
+            await File.WriteAllTextAsync(Path.Combine(dir, "figure-numbers.log"), _log.ToString());
+            QuitIfEmpty(app);
+            // 시험이 PowerPoint 참조를 쥔 채 끝나면 Quit을 받은 프로세스가 몇 분 남는다. 시작 전에 없던 것이라 이 시험이 띄운 것이다.
+            if (!started.WaitForExit(5_000) && started.MainWindowTitle == "") started.Kill();
+        }
+    }
+
+    /// <summary>5쪽에 동영상·소리·차례로 나타나는 상자·쪽 사이 링크를 더한다.</summary>
+    private static void AddMedia(dynamic prs, string dir)
+    {
+        dynamic slide = prs.Slides[5];
+        slide.Shapes.AddMediaObject2(Path.Combine(dir, "sample.avi"), 0, -1, 40, 360, 160, 90).Name = "시연 영상";
+        slide.Shapes.AddMediaObject2(Path.Combine(dir, "sample.wav"), 0, -1, 220, 380, 40, 40).Name = "안내 소리";
+        foreach (int i in new[] { 0, 1 })   // 같은 자리에 차례로 나타나는 두 상자
+        {
+            dynamic box = slide.Shapes.AddShape(1, 300 + i * 30, 380 + i * 20, 120, 50);
+            box.Name = $"차례 {i + 1}";
+            box.TextFrame.TextRange.Text = $"STEP{i + 1}";
+            box.Fill.ForeColor.RGB = i == 0 ? 0x3030D0 : 0xD07030;
+            slide.TimeLine.MainSequence.AddEffect(box, 10, 0, 1);
+        }
+        dynamic jump = slide.Shapes.AddShape(1, 600, 460, 120, 30), next = slide.Shapes.AddShape(1, 740, 460, 120, 30);
+        jump.Name = "목차로"; next.Name = "다음으로";
+        jump.ActionSettings[1].Hyperlink.SubAddress = $"{(int)prs.Slides[2].SlideID},2,";
+        next.ActionSettings[1].Action = 1;   // ppActionNextSlide
     }
 
     /// <summary>PowerPoint가 만든 암호·쓰기 암호·옛 형식·매크로 형식·OLE 문서. 암호 창이 뜨면 시간 안에 끝나지 않는다.</summary>

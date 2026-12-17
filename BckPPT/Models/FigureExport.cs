@@ -32,13 +32,21 @@ public sealed record FigureExtraction(
     string SourceName,
     bool FromOpenDocument,
     bool HadUnsavedChanges,
-    IReadOnlyList<string> Notes);
+    IReadOnlyList<string> Notes)
+{
+    /// <summary>편집을 막아 사본에서 뺀 내장 글꼴 이름.</summary>
+    public IReadOnlyList<string> RemovedFonts { get; init; } = [];
+
+    /// <summary>다른 쪽으로 가던 링크. 쪽을 지우기 전에 읽은 것.</summary>
+    public IReadOnlyList<FigureLeftover> SlideLinks { get; init; } = [];
+}
 
 /// <summary>두 렌더의 차이. 영역은 쪽 좌표(pt).</summary>
 public sealed record RenderDifference(long DifferentPixels, double Ratio, double Left, double Top, double Width, double Height);
 
 /// <summary>떼어 낸 PPTX에 남아 있는, 화면에는 안 보이는 정보.</summary>
-/// <param name="Kind">chart_data · cropped_picture · external_link · ole_object · hidden_shape · tag · path_text · custom_xml · document_property</param>
+/// <param name="Kind">chart_data · cropped_picture · external_link · ole_object · hidden_shape · tag · path_text · custom_xml · document_property ·
+/// embedded_video · embedded_audio · animation · slide_link</param>
 /// <param name="Slide">떼어 낸 PPTX 안의 쪽 번호. 문서 전체에 딸린 것이면 null.</param>
 /// <param name="Name">도형·속성 이름.</param>
 /// <param name="Detail">사용자에게 보일 설명(경로·값 포함).</param>

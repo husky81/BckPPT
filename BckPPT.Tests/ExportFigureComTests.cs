@@ -83,6 +83,20 @@ public sealed class ExportFigureComTests : IDisposable
     }
 
     [Theory]
+    [InlineData(1, 2)]
+    [InlineData(11, 12)]   // 문서의 시작 번호가 1이 아닐 때
+    [InlineData(0, 1)]
+    public void 떼어_낸_쪽의_번호를_원래_찍히던_번호로_맞추고_원래_문서의_시작_번호는_둔다(int first, int expected)
+    {
+        var user = OpenByUser();
+        user.PageSetup.FirstSlideNumber = first;
+        Extract();
+        Assert.Equal(expected, _app.FirstNumbers[Path.Combine(_work, "figure.pptx")]);
+        Assert.Equal(first, user.PageSetup.FirstSlideNumber);
+        AssertOnlyUserDocumentOpen(user);
+    }
+
+    [Theory]
     [InlineData("SaveCopyAs", "사본 저장", true)]
     [InlineData("Export", "쪽 그리기", false)]
     public void 저장_표시가_바뀌면_어느_단계인지_알리고_되돌리지_않는다(string call, string stage, bool inCopy)
@@ -317,6 +331,7 @@ public sealed class ExportFigureComTests : IDisposable
         public Action<string>? AfterCopy;
         public FakePresentation? ReturnInsteadOfOpening;
         public Dictionary<string, List<int>> Saved { get; } = new(StringComparer.OrdinalIgnoreCase);   // 저장된 사본의 SlideID
+        public Dictionary<string, int> FirstNumbers { get; } = new(StringComparer.OrdinalIgnoreCase);
         public void Called(string name, FakePresentation? prs) { Calls.Add(name); On?.Invoke(name, prs); }
         public void Quit() { if (QuitFails) throw new IOException("가짜 실패"); QuitCalls++; }
     }
@@ -347,6 +362,7 @@ public sealed class ExportFigureComTests : IDisposable
         {
             _app = app; FullName = path; ReadOnly = readOnly; Windows = new(window != 0 ? 1 : 0);
             Slides = new(ids.Select(id => new FakeSlide(this, id)));
+            PageSetup.FirstSlideNumber = app.FirstNumbers.GetValueOrDefault(path, 1);
         }
         public List<string> Changes { get; } = [];   // 문서를 바꾸거나 닫는 일
         public FakeApp Application => _app;
@@ -368,9 +384,10 @@ public sealed class ExportFigureComTests : IDisposable
             _app.CopyFormat = format;
             File.Copy(Fixture, path);
             _app.Saved[path] = Slides.Items.Select(s => s.SlideID).ToList();
+            _app.FirstNumbers[path] = PageSetup.FirstSlideNumber;
             _app.AfterCopy?.Invoke(path);
         }
-        public void Save() { Changes.Add("Save"); Call("Save"); _app.Saved[FullName] = Slides.Items.Select(s => s.SlideID).ToList(); _saved = -1; }
+        public void Save() { Changes.Add("Save"); Call("Save"); _app.FirstNumbers[FullName] = PageSetup.FirstSlideNumber; _app.Saved[FullName] = Slides.Items.Select(s => s.SlideID).ToList(); _saved = -1; }
         public void Close() { Changes.Add("Close"); _app.Presentations.Remove(this); }
         public void Call(string name) => _app.Called(name, this);
         public void ExportAsFixedFormat(string path, int type, int intent, int frame, int order, int output, int hidden, object range, int rangeType,
@@ -380,6 +397,7 @@ public sealed class ExportFigureComTests : IDisposable
     public sealed class FakeSlide(FakePresentation owner, int id)
     {
         public int SlideID => id;
+        public int SlideNumber => owner.PageSetup.FirstSlideNumber + owner.Slides.Items.IndexOf(this);
         public FakeTransition SlideShowTransition { get; } = new(owner);
         public FakeCount Comments { get; } = new(0);
         public FakeIndex Design { get; } = new();
@@ -404,7 +422,7 @@ public sealed class ExportFigureComTests : IDisposable
     }
     public sealed class FakeCount(int count) { public int Count => count; }
     public sealed class FakeIndex { public int Index => 1; }
-    public sealed class FakePageSetup { public float SlideWidth => 960; public float SlideHeight => 540; }
+    public sealed class FakePageSetup { public float SlideWidth => 960; public float SlideHeight => 540; public int FirstSlideNumber { get; set; } = 1; }
     public sealed class FakeShow { public FakeCount NamedSlideShows { get; } = new(0); }
     public sealed class FakeDesign { public FakeMaster SlideMaster { get; } = new(); }
     public sealed class FakeMaster { public FakeCount CustomLayouts { get; } = new(1); }

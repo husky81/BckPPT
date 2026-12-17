@@ -79,6 +79,7 @@ public partial class PptComService
         float width, height;
         int total, pixelWidth, pixelHeight;
         string sourceName;
+        int firstNumber = 1;
         try
         {
             if (fromOpen) unsaved = (int)source!.Saved != MsoTrue;
@@ -99,6 +100,7 @@ public partial class PptComService
             {
                 ct.ThrowIfCancellationRequested();
                 dynamic page = source.Slides[slide];
+                if (pages.Count == 0) firstNumber = (int)page.SlideNumber;   // 화면에 찍히는 번호(문서의 시작 번호가 1이 아닐 수 있다)
                 string png = Path.Combine(request.WorkDirectory, $"source-{slide}.png");
                 page.Export(png, "PNG", pixelWidth, pixelHeight);
                 pages.Add((slide, (int)page.SlideID, png, (int)page.SlideShowTransition.Hidden == MsoTrue));
@@ -124,11 +126,15 @@ public partial class PptComService
         ct.ThrowIfCancellationRequested();
 
         // 2. 사본에서 나머지를 지운다. 편집을 막는 내장 글꼴이 있으면 사본이 읽기 전용으로 열려 지울 수 없다.
-        foreach (var font in RestrictedFontRemover.Remove(copy).Select(f => f.Typeface).Distinct())
+        var removedFonts = RestrictedFontRemover.Remove(copy).Select(f => f.Typeface).Distinct().ToList();
+        foreach (var font in removedFonts)
             notes.Add($"편집을 막는 내장 글꼴을 뺐습니다: {font}");
+        var slideLinks = FigurePackage.ReadSlideLinks(copy, pages.Select(p => p.Id).ToList());
         WithScratch(app, copy, false, (Action<dynamic>)(prs =>
         {
             KeepOnly(prs, pages.Select(p => p.Id).ToHashSet());
+            // 한 쪽만 남으면 자동 쪽 번호가 1이 된다. 원래 번호에서 시작하게 한다. 못 맞추면 뒤의 렌더 비교가 멈춘다.
+            if ((int)prs.PageSetup.FirstSlideNumber != firstNumber) prs.PageSetup.FirstSlideNumber = firstNumber;
             prs.Save();
         }));
         FigurePackage.Clean(copy);
@@ -159,7 +165,7 @@ public partial class PptComService
         if (!File.Exists(pdf)) throw new IOException("PowerPoint가 PDF를 만들지 않았습니다.");
 
         return new FigureExtraction(copy, pdf, rendered, width, height, total, fonts,
-            $"{(string)app.Version}.{Convert.ToString(app.Build)}", sourceName, fromOpen, unsaved, notes);
+            $"{(string)app.Version}.{Convert.ToString(app.Build)}", sourceName, fromOpen, unsaved, notes) { RemovedFonts = removedFonts, SlideLinks = slideLinks };
     }
 
     /// <summary>임시 사본을 창 없이 열어 일하고 닫는다. 사본이라 닫을 때 고침을 버려도 된다.</summary>
