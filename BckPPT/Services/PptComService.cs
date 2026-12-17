@@ -51,6 +51,7 @@ public class PptComService : IPptComService
         public string Path = path;
         public int Leases;
         public bool DeferredSave;
+        public bool OpenedReadOnly;
         public bool Pending;
     }
 
@@ -89,7 +90,7 @@ public class PptComService : IPptComService
             PptDiagnosticLog.Event("open-failed", new { path, operation = CurrentOperation, caller = CurrentCaller, elapsedMs = watch.ElapsedMilliseconds, error = ex.ToString() });
             throw;
         }
-        var owned = new OwnedPresentation(prs, Path.GetFullPath(path));
+        var owned = new OwnedPresentation(prs, Path.GetFullPath(path)) { OpenedReadOnly = readOnly == MsoTrue };
         Owned.Add(owned);
         try
         {
@@ -148,6 +149,13 @@ public class PptComService : IPptComService
                     LogOwned("deferred-save-complete", owned);
                 }
                 stage = "check-saved";
+                // 읽기만 하려고 창 없이 연 문서도 쪽을 그리거나 도형을 읽는 것만으로 저장 안 됨이 된다(2026-11-20 ExportMarkdown).
+                // 사용자가 고칠 수 없었던 문서라 버려도 된다. 그대로 두면 창 없이 남아 파일을 잡는다.
+                if (owned.OpenedReadOnly && !owned.DeferredSave && (int)prs.Saved != MsoTrue)
+                {
+                    LogOwned("close-discard-readonly", owned);
+                    prs.Saved = MsoTrue;
+                }
                 bool saved = (int)prs.Saved == MsoTrue;
                 LogOwned("close-inspected", owned, $"windows={windows} saved={saved}");
                 if (!saved)

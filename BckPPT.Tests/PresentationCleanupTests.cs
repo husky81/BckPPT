@@ -13,7 +13,7 @@ public sealed class PresentationCleanupTests : IDisposable
     private readonly string path = Path.Combine(Path.GetTempPath(), $"bckppt_로그_{Guid.NewGuid():N}.tmp");
     public PresentationCleanupTests() { File.WriteAllText(path, ""); }
     public void Dispose() { Owned.Clear(); File.Delete(path); }
-    private FakePresentation Open(FakeApp app) => (FakePresentation)Call("OpenOwned", app, path, -1, 0, 0);
+    private FakePresentation Open(FakeApp app, bool readOnly = false) => (FakePresentation)Call("OpenOwned", app, path, readOnly ? -1 : 0, 0, 0);
 
     [Fact]
     public void ExistingHiddenUserDocumentIsNeverClosed()
@@ -235,6 +235,28 @@ public sealed class PresentationCleanupTests : IDisposable
         public FakeRange Item(int i) => new(Items[i - 1].Item1, Items[i - 1].Item2);
         public void ClearAll() { Items.Clear(); owner.Saved = 0; }
         public FakeRange Add(int from, int to) { Items.Add((from, to)); owner.Saved = 0; return new(from, to); }
+    }
+
+    [Fact]
+    public void 읽기_전용으로_창_없이_연_문서는_저장_안_됨이_돼도_저장하지_않고_닫는다()
+    {
+        var prs = Open(new FakeApp(), readOnly: true);
+        prs.Saved = 0;
+        Call("SafeClose", prs);
+        Assert.Equal(1, prs.CloseCalls);
+        Assert.Equal(0, prs.SaveCalls);
+        Assert.Empty(Owned);
+    }
+
+    [Fact]
+    public void 읽기_전용으로_연_문서도_사용자가_창을_열었으면_두고_표시도_바꾸지_않는다()
+    {
+        var prs = Open(new FakeApp(), readOnly: true);
+        prs.Saved = 0;
+        prs.Windows.Count = 1;
+        Call("SafeClose", prs);
+        Assert.Equal(0, prs.CloseCalls);
+        Assert.Equal(0, prs.Saved);
     }
 
     public sealed class FakeApp
