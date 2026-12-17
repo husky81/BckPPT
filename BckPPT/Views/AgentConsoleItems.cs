@@ -14,10 +14,13 @@ public sealed class NarrationEntry(string text) : ConsoleEntry
 }
 
 /// <summary>회색 안내 한 줄(바로 작업 안내·남은 위반·사용량 등).</summary>
-public sealed class NoteEntry(string text, bool warning = false) : ConsoleEntry
+/// <param name="filePath">만든 파일. 있으면 「폴더 열기」가 붙는다.</param>
+public sealed class NoteEntry(string text, bool warning = false, string? filePath = null) : ConsoleEntry
 {
     public string Text { get; } = text;
     public bool Warning { get; } = warning;
+    public string? FilePath { get; } = filePath;
+    public bool HasFile => FilePath is not null;
 }
 
 public enum StepState { Running, Done, Failed }

@@ -110,8 +110,15 @@
         <DataTemplate DataType="{x:Type v:NoteEntry}">
             <DockPanel Margin="0,3,0,3">
                 <TextBlock DockPanel.Dock="Left" Text="※" Style="{StaticResource Gutter}" Foreground="{StaticResource SubTextBr}" FontSize="11"/>
-                <TextBlock x:Name="T" Text="{Binding Text}" Style="{StaticResource Body}" FontSize="12" LineHeight="18"
-                           Foreground="{StaticResource SubTextBr}"/>
+                <StackPanel>
+                    <TextBlock x:Name="T" Text="{Binding Text}" Style="{StaticResource Body}" FontSize="12" LineHeight="18"
+                               Foreground="{StaticResource SubTextBr}"/>
+                    <Button Style="{StaticResource FlatBtn}" Click="ShowFile_Click" HorizontalAlignment="Left" Margin="0,4,0,0"
+                            Visibility="{Binding HasFile, Converter={StaticResource Vis}}" ToolTip="{Binding FilePath}">
+                        <TextBlock Text="폴더 열기" FontFamily="{StaticResource BodyFont}" FontSize="12" TextDecorations="Underline"
+                                   Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                    </Button>
+                </StackPanel>
             </DockPanel>
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding Warning}" Value="True">
@@ -298,6 +305,8 @@
                             CornerRadius="6" Padding="0,6" Width="244">
                         <StackPanel>
                             <Button Style="{StaticResource MenuBtn}" Content="PPT 파일 열기…" Click="OpenFile_Click"/>
+                            <Button x:Name="ExportFigureButton" Style="{StaticResource MenuBtn}" Content="이 쪽을 셀독스 그림으로 내보내기…" Click="ExportFigure_Click"
+                                    IsEnabled="{Binding CanExportFigure}" ToolTip="{Binding ExportFigureTooltip}" ToolTipService.ShowOnDisabled="True"/>
                             <Button Style="{StaticResource MenuBtn}" Content="{Binding AttachMenuText}" Click="AttachSources_Click"/>
                             <Button Style="{StaticResource MenuBtn}" Content="첨부 원문 모두 빼기" Click="DetachSources_Click"
                                     Visibility="{Binding HasSources, Converter={StaticResource Vis}}"/>

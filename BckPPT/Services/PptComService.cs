@@ -473,11 +473,11 @@ public partial class PptComService : IPptComService
                 if ((int)app.Windows.Count == 0) return null;
                 dynamic window = app.ActiveWindow;
                 dynamic prs = window.Presentation;
-                int? current = null;
-                try { if (window.View.Slide is { } shown) current = (int)shown.SlideIndex; } catch { }   // 축소판 창이 활성이면 없다
+                int? current = null, id = null;
+                try { if (window.View.Slide is { } shown) (current, id) = ((int)shown.SlideIndex, (int)shown.SlideID); } catch { }   // 축소판 창이 활성이면 없다
                 // 축소판 창에 포커스가 있으면 View.Slide가 없다. 선택된 쪽에서 읽는다.
-                if (current is null) try { current = (int)window.Selection.SlideRange[1].SlideIndex; } catch { }
-                return new ActivePresentationInfo((string)prs.Name, (string)prs.FullName, (int)prs.Slides.Count, current);
+                if (current is null) try { dynamic picked = window.Selection.SlideRange[1]; (current, id) = ((int)picked.SlideIndex, (int)picked.SlideID); } catch { }
+                return new ActivePresentationInfo((string)prs.Name, (string)prs.FullName, (int)prs.Slides.Count, current, id);
             }
             catch { return null; }
         });
@@ -1253,7 +1253,7 @@ public partial class PptComService : IPptComService
     /// ExportAsFixedFormat을 인자를 모두 채워 부른다. 이름 붙인 인자로 일부만 주면 늦은 바인딩이 형 변환에 실패한다
     /// ("Could not convert argument 4").
     /// </summary>
-    private static void ExportFixedFormat(dynamic prs, string output, bool includeHidden, object? printRange, int rangeType)
+    private static void ExportFixedFormat(dynamic prs, string output, bool includeHidden, object? printRange, int rangeType, bool documentProperties = true)
     {
         prs.ExportAsFixedFormat(output, PpFixedFormatTypePdf, PpFixedFormatIntentPrint,
             MsoFalse,                // FrameSlides
@@ -1263,7 +1263,7 @@ public partial class PptComService : IPptComService
             printRange ?? new DispatchWrapper(null), // PrintRange: 이어진 한 묶음일 때만(null은 형 변환 실패라 빈 IDispatch로)
             rangeType,
             "",                      // SlideShowName
-            true,                    // IncludeDocProperties
+            documentProperties,      // IncludeDocProperties: 작성자·제목
             true,                    // KeepIRMSettings
             true,                    // DocStructureTags
             true,                    // BitmapMissingFonts

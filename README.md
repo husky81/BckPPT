@@ -120,6 +120,9 @@ bckhwp 레포 `src/BckHwpMcp/McpClientRegistration.cs`의 사본입니다
   지우지 않고 결과에 알립니다(json에는 경로와 속성 값을 뺍니다). json은 쪽마다 다른 것을 `slides` 배열에 두어, 쪽 범위를 받게 되어도 모양이 같습니다.
   `bundle=true`면 네 파일에 더해 그 넷을 그대로 담은 `이름.figure.zip`도 만듭니다(셀독스 「PPT 원본으로 교체…」에서 이 파일 하나만 고르면 됨).
   압축하지 않은 보통 ZIP이고 맨 위에 네 파일만 있습니다. 형식을 바꾸려면 셀독스와 함께 맞춰야 합니다.
+  PDF에는 작성자·제목 같은 문서 속성을 넣지 않습니다(PPTX에는 남으며 결과에 알림).
+- 채팅창 ⋯ 메뉴의 「이 쪽을 셀독스 그림으로 내보내기…」는 같은 일을 사람이 직접 하는 길입니다. PowerPoint에서 보고 있는 쪽을 누른 순간에 정하고,
+  저장할 곳을 물은 뒤 묶음(`문서이름_p쪽.figure.zip`) 하나만 만듭니다. 없는 글꼴이나 모양 차이는 까닭을 보이고 묻습니다(`Application/FigureBundleExport.cs`).
   실제 PowerPoint 시험은 `BckPPT.Tests/ExportFigureLiveTests.cs` 머리말을 보세요.
 - `export_figure`의 알려진 제한 — 다음은 실제 PowerPoint로 확인하지 못했습니다(2.2.30): 매크로가 든 `.pptm`, 권한(IRM)이 걸린 문서,
   쓰기 암호만 걸린 `.ppt`(암호 창이 뜰 수 있습니다), OneDrive에서 연 문서, PowerPoint가 대화상자에서 끝내 응답하지 않는 경우(강제로 끄지 않습니다).

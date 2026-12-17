@@ -6,13 +6,15 @@ namespace BckPPT.Models;
 /// <param name="PresentationPath">원래 문서. 저장한 적 없는 열린 문서면 PowerPoint가 보이는 이름.</param>
 /// <param name="WorkDirectory">만든 파일을 두는 임시 폴더(부르는 쪽이 만들고 지운다).</param>
 /// <param name="Targets">마지막에 파일을 둘 자리. PowerPoint에 열린 문서면 멈춘다.</param>
+/// <param name="SlideId">고른 쪽의 SlideID. 그사이 쪽이 끼거나 빠져 번호가 다른 쪽을 가리키면 멈춘다.</param>
 public sealed record FigureExtractRequest(
     string PresentationPath,
     IReadOnlyList<int> Slides,
     string WorkDirectory,
     int LongEdgePx,
     IReadOnlyList<string> Targets,
-    TimeSpan? Timeout = null);
+    TimeSpan? Timeout = null,
+    int? SlideId = null);
 
 /// <summary>떼어 낸 쪽 하나. SourcePng는 원래 문서에서, FigurePng는 떼어 낸 PPTX에서 같은 크기로 구운 것.</summary>
 public sealed record FigurePage(int OriginSlide, string SourcePng, string FigurePng, bool WasHidden);
@@ -53,6 +55,9 @@ public sealed record RenderDifference(long DifferentPixels, double Ratio, double
 /// <param name="ManifestDetail">json에 적을 설명. 파일과 함께 남에게 갈 수 있어 경로와 속성 값은 빼고 적는다.</param>
 public sealed record FigureLeftover(string Kind, int? Slide, string Name, string Detail, string ManifestDetail);
 
+/// <summary>무엇을 남길지. 묶음은 네 파일을 그대로 담은 ZIP이다.</summary>
+public enum FigureOutput { Files, FilesAndBundle, BundleOnly }
+
 public sealed record FigureExportOptions(
     string PresentationPath,
     IReadOnlyList<int> Slides,
@@ -62,13 +67,15 @@ public sealed record FigureExportOptions(
     bool AllowMissingFonts = false,
     bool AllowRenderDiff = false,
     bool Overwrite = false,
-    bool Bundle = false);
+    FigureOutput Output = FigureOutput.Files,
+    int? SlideId = null);
 
+/// <summary>만든 것. 묶음만 남겼으면 네 파일의 경로는 null이다.</summary>
 public sealed record FigureExportResult(
-    string PptxPath,
-    string PngPath,
-    string PdfPath,
-    string JsonPath,
+    string? PptxPath,
+    string? PngPath,
+    string? PdfPath,
+    string? JsonPath,
     int PngWidth,
     int PngHeight,
     FigureExtraction Extraction,

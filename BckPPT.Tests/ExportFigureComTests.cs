@@ -35,11 +35,11 @@ public sealed class ExportFigureComTests : IDisposable
 
     public void Dispose() { Owned.Clear(); Directory.Delete(_dir, recursive: true); }
 
-    private FigureExtraction Extract(bool running = true, TimeSpan? timeout = null, CancellationToken ct = default)
+    private FigureExtraction Extract(bool running = true, TimeSpan? timeout = null, CancellationToken ct = default, int? slideId = null)
     {
         Func<object?> find = () => running ? _app : null;
         Func<object> start = () => _app;
-        var request = new FigureExtractRequest(_deck, [2], _work, 400, [], timeout);
+        var request = new FigureExtractRequest(_deck, [2], _work, 400, [], timeout, slideId);
         try
         {
             return (FigureExtraction)Service.GetMethod("ExtractFigureWith", BindingFlags.NonPublic | BindingFlags.Static)!
@@ -65,6 +65,17 @@ public sealed class ExportFigureComTests : IDisposable
     }
 
     // ── 사용자 문서 ───────────────────────────────────────────
+
+    [Fact]
+    public void 고른_뒤에_쪽의_순서가_바뀌었으면_다른_쪽을_떼어_내지_않는다()
+    {
+        var user = OpenByUser();
+        int id = user.Slides.Items[1].SlideID;
+        Assert.NotNull(Extract(slideId: id));
+        File.Delete(Path.Combine(_work, "figure.pptx"));
+        Assert.Contains("순서가 바뀌어", Assert.Throws<InvalidOperationException>(() => Extract(slideId: id + 1000)).Message);
+        AssertOnlyUserDocumentOpen(user);
+    }
 
     [Theory]
     [InlineData(-1)]
@@ -391,7 +402,7 @@ public sealed class ExportFigureComTests : IDisposable
         public void Close() { Changes.Add("Close"); _app.Presentations.Remove(this); }
         public void Call(string name) => _app.Called(name, this);
         public void ExportAsFixedFormat(string path, int type, int intent, int frame, int order, int output, int hidden, object range, int rangeType,
-            string show, bool properties, bool irm, bool tags, bool bitmap, bool iso) { Call("ExportAsFixedFormat"); File.WriteAllText(path, "%PDF-"); }
+            string show, bool properties, bool irm, bool tags, bool bitmap, bool iso) { Assert.False(properties); Call("ExportAsFixedFormat"); File.WriteAllText(path, "%PDF-"); }   // 작성자 이름을 PDF에 넣지 않는다
     }
 
     public sealed class FakeSlide(FakePresentation owner, int id)

@@ -57,6 +57,9 @@ public class PptRules
     /// <summary>에이전트 콘솔을 항상 위에 둔다.</summary>
     public bool ChatTopmost { get; set; }
 
+    /// <summary>「이 쪽을 셀독스 그림으로 내보내기」에서 지난번에 고른 폴더.</summary>
+    public string? FigureFolder { get; set; }
+
     // ── 글꼴 규칙 ────────────────────────────────────────────────
 
     public List<string> AllowedFonts { get; set; } =

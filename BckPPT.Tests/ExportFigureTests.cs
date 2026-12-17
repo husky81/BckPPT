@@ -51,7 +51,7 @@ public sealed class ExportFigureTests : IDisposable
     }
 
     private FigureExportOptions Options(bool fonts = false, bool diff = false, bool overwrite = false, string name = "그림", bool bundle = false) =>
-        new(Deck, [2], Out, name, AllowMissingFonts: fonts, AllowRenderDiff: diff, Overwrite: overwrite, Bundle: bundle);
+        new(Deck, [2], Out, name, AllowMissingFonts: fonts, AllowRenderDiff: diff, Overwrite: overwrite, Output: bundle ? FigureOutput.FilesAndBundle : FigureOutput.Files);
 
     private FigureExportResult Export(FigureExportOptions options) => new FigureExporter(_ppt, f => f != "없는 글꼴").Export(options);
 

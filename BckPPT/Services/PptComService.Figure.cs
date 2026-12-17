@@ -88,6 +88,8 @@ public partial class PptComService
             total = (int)source.Slides.Count;
             foreach (int slide in request.Slides)
                 if (slide < 1 || slide > total) throw new ArgumentException($"없는 쪽 번호입니다: {slide} (문서는 {total}쪽).");
+            if (request.SlideId is int id && (int)source.Slides[request.Slides[0]].SlideID != id)
+                throw new InvalidOperationException($"그사이 쪽의 순서가 바뀌어 {request.Slides[0]}쪽이 처음 고른 쪽이 아닙니다. 쪽을 다시 고르세요.");
             width = (float)source.PageSetup.SlideWidth;
             height = (float)source.PageSetup.SlideHeight;
             float scale = request.LongEdgePx / Math.Max(width, height);
@@ -156,7 +158,8 @@ public partial class PptComService
                 CollectFonts(slide, fonts);
             }
             ct.ThrowIfCancellationRequested();
-            ExportFixedFormat(prs, pdf, true, null, PpPrintAll);
+            // PDF는 셀독스에서 그림으로만 쓴다. 작성자 이름이 따라가지 않게 문서 속성을 넣지 않는다(PPTX에 남는 것은 leftovers로 알린다).
+            ExportFixedFormat(prs, pdf, true, null, PpPrintAll, documentProperties: false);
             int designs = (int)prs.Designs.Count, layouts = 0;
             for (int d = 1; d <= designs; d++) layouts += (int)prs.Designs[d].SlideMaster.CustomLayouts.Count;
             if (designs > pages.Count || layouts > pages.Count)

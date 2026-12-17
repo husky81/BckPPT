@@ -820,7 +820,7 @@ public sealed class McpToolCatalog
             AllowMissingFonts: ToolArgs.OptionalBool(args, "allow_missing_fonts") == true,
             AllowRenderDiff: ToolArgs.OptionalBool(args, "allow_render_diff") == true,
             Overwrite: ToolArgs.OptionalBool(args, "overwrite") == true,
-            Bundle: ToolArgs.OptionalBool(args, "bundle") == true);
+            Output: ToolArgs.OptionalBool(args, "bundle") == true ? FigureOutput.FilesAndBundle : FigureOutput.Files);
 
         FigureExportResult r;
         try { r = await Task.Run(() => new FigureExporter(_ppt).Export(options, ct), ct); }
@@ -835,7 +835,7 @@ public sealed class McpToolCatalog
         var made = r.Extraction;
         var text = new StringBuilder();
         text.AppendLine($"{made.SourceName} {slide}쪽을 떼어 냈습니다: {directory} ({r.Elapsed.TotalSeconds:0.0}초)");
-        foreach (var file in new[] { r.PptxPath, r.PngPath, r.PdfPath, r.JsonPath })
+        foreach (var file in new[] { r.PptxPath, r.PngPath, r.PdfPath, r.JsonPath }.OfType<string>())
             text.AppendLine($"- {Path.GetFileName(file)} {FormatBytes(SafeLength(file))}" + (file == r.PngPath ? $", {r.PngWidth}×{r.PngHeight}px" : ""));
         if (r.BundlePath is { } bundle)
             text.AppendLine($"- {Path.GetFileName(bundle)} {FormatBytes(SafeLength(bundle))}, 위 네 파일을 담은 묶음(셀독스에서는 이 파일 하나만 고르면 됨)");
@@ -853,7 +853,7 @@ public sealed class McpToolCatalog
             text.AppendLine("- 주의: 애니메이션이 있는 쪽입니다. 차례로 나타나거나 사라지는 개체가 그림 한 장에 모두 겹쳐 그려질 수 있으니 결과 그림을 확인하세요.");
         if (r.Leftovers.Count > 0)
         {
-            text.AppendLine("남아 있는 정보(지우지 않음 — 파일을 남에게 주기 전에 확인. 작성자·제목은 PDF에도 들어 있음):");
+            text.AppendLine("남아 있는 정보(지우지 않음 — 파일을 남에게 주기 전에 확인. PDF에는 작성자·제목을 넣지 않음):");
             foreach (var l in r.Leftovers) text.AppendLine($"- {l.Name}: {l.Detail}");
         }
         return McpToolResult.Ok(text.ToString().TrimEnd());

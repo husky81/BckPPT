@@ -73,6 +73,16 @@ public partial class AgentChatWindow : Window, INotifyPropertyChanged
         : _currentSlide is int s ? $"{s} / {_slideCount}" : _slideCount > 0 ? $"{_slideCount}쪽" : "";
 
     // ── 메뉴 ──
+    /// <summary>보고 있는 쪽을 알 때만 내보낼 수 있다.</summary>
+    public bool CanExportFigure => CanSend && _session.Presentation is not null && _currentSlide is not null;
+    public string ExportFigureTooltip => CanExportFigure
+        ? $"보고 있는 {_currentSlide}쪽을 파일 하나로 만듭니다. 셀독스 그림 메뉴의 「PPT 원본으로 교체…」에서 고르세요"
+        : IsRequesting ? "작업이 끝난 뒤에 할 수 있습니다" : "PowerPoint에서 내보낼 쪽을 화면에 띄워 주세요";
+    /// <summary>내보낼 때 묻는 창과 고른 폴더를 기억하는 곳. 시험에서 바꿔 끼운다.</summary>
+    public IFigureBundleDialogs FigureDialogs { get; set; }
+    public Func<string?> FigureFolder { get; set; } = () => PptRules.Current.FigureFolder;
+    public Action<string?> SaveFigureFolder { get; set; } = folder => { PptRules.Current.FigureFolder = folder; PptRules.Current.Save(); };
+
     public bool HasSources => _agentWorkflow.AttachedSources.Count > 0;
     public string AttachMenuText => HasSources ? $"원문 첨부 ({_agentWorkflow.AttachedSources.Count})…" : "원문 첨부…";
     public bool WorkInOpenWindow
@@ -105,6 +115,7 @@ public partial class AgentChatWindow : Window, INotifyPropertyChanged
             _isRequesting = value;
             Notify(); Notify(nameof(CanSend)); Notify(nameof(SendGlyph)); Notify(nameof(SendTooltip));
             Notify(nameof(SendOpacity)); Notify(nameof(KeyHint)); Notify(nameof(ShowHistoryHint));
+            Notify(nameof(CanExportFigure)); Notify(nameof(ExportFigureTooltip));
             RefreshLight();
             if (value) _spinTimer.Start(); else _spinTimer.Stop();
         }
@@ -145,6 +156,7 @@ public partial class AgentChatWindow : Window, INotifyPropertyChanged
         _externalJobs = externalJobs;
         _updateService = updateService;
         _openEditor = openEditor;
+        FigureDialogs = new FigureBundleDialogs(this);
         DataContext = this;
         session.PropertyChanged += (_, _) => Dispatcher.Invoke(RefreshTarget);
         Turns.CollectionChanged += (_, _) => Notify(nameof(ShowEmptyHint));
@@ -602,6 +614,7 @@ public partial class AgentChatWindow : Window, INotifyPropertyChanged
         Notify(nameof(SlideDisplay));
         Notify(nameof(TargetTooltip));
         Notify(nameof(HasTarget));
+        Notify(nameof(CanExportFigure)); Notify(nameof(ExportFigureTooltip));
         RefreshLight();
     }
 
@@ -659,6 +672,79 @@ public partial class AgentChatWindow : Window, INotifyPropertyChanged
         var dialog = new OpenFileDialog { Filter = "PowerPoint 파일|*.pptx;*.pptm;*.ppt|모든 파일|*.*" };
         if (_initialDirectory is not null) dialog.InitialDirectory = _initialDirectory;
         if (dialog.ShowDialog(this) == true) OpenPresentation(dialog.FileName);
+    }
+
+    private async void ExportFigure_Click(object sender, RoutedEventArgs e)
+    {
+        CloseMenu();
+        await ExportFigureAsync();
+    }
+
+    /// <summary>보고 있는 쪽을 셀독스가 받는 묶음 파일 하나로 만든다. 원래 문서는 고치거나 저장하지 않는다.</summary>
+    public async Task ExportFigureAsync()
+    {
+        if (IsRequesting) return;
+        _requestCts?.Dispose();
+        _requestCts = new CancellationTokenSource();
+        IsRequesting = true;   // 저장할 곳을 묻는 동안에도 다른 요청이 끼어들지 않게
+        var turn = new ConsoleTurn("", system: true);
+        ToolStepEntry? step = null;
+        FigureBundleOutcome? outcome = null;
+        try
+        {
+            outcome = await new FigureBundleExport(_pptService, FigureDialogs)
+            {
+                Started = slide =>
+                {
+                    Turns.Add(turn);
+                    _runningTurn = turn;
+                    turn.Add(step = new ToolStepEntry("셀독스 그림으로 내보내기", $"{slide}쪽", "export_figure"));
+                    ScrollToEndNow();
+                },
+            }.RunAsync(IsPinned ? _session.Presentation?.Path : null, FigureFolder(), _requestCts.Token);
+            if (outcome?.Path is { } made) SaveFigureFolder(Path.GetDirectoryName(made));
+        }
+        catch (Exception ex) { outcome = new($"내보내지 못했습니다: {ex.Message}"); }
+        finally
+        {
+            step?.Complete(outcome?.Path is null ? "만들지 않음" : $"{step.Elapsed.TotalSeconds:0}초", failed: outcome?.Path is null);
+            if (outcome is not null)
+            {
+                if (step is null) Turns.Add(turn);
+                turn.AddOutcome(new NoteEntry(outcome.Message, warning: outcome.Path is null, outcome.Path));
+            }
+            turn.Finish(0);
+            _runningTurn = null;
+            IsRequesting = false;
+            if (_followConversation) ScrollToEndSoon();
+        }
+    }
+
+    private void ShowFile_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not NoteEntry { FilePath: { } path }) return;
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true }); }
+        catch (Exception ex) { AddNote($"폴더를 열지 못했습니다: {ex.Message}", warning: true); }
+    }
+
+    private sealed class FigureBundleDialogs(Window owner) : IFigureBundleDialogs
+    {
+        // 확장자에 점이 둘이라 이름 붙이기와 덮어쓰기 확인은 FigureBundleExport가 한다.
+        public string? AskPath(string title, string folder, string fileName)
+        {
+            var dialog = new SaveFileDialog
+            {
+                Title = title, InitialDirectory = folder, FileName = fileName, AddExtension = false, OverwritePrompt = false,
+                Filter = $"셀독스 그림 묶음 (*{PowerPoint.FigureExporter.BundleExtension})|*{PowerPoint.FigureExporter.BundleExtension}",
+            };
+            return dialog.ShowDialog(owner) == true ? dialog.FileName : null;
+        }
+
+        public bool Confirm(string message) =>
+            MessageBox.Show(owner, message, "셀독스 그림으로 내보내기", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
+
+        public void Tell(string message) =>
+            MessageBox.Show(owner, message, "셀독스 그림으로 내보내기", MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
     private void OpenEditor_Click(object sender, RoutedEventArgs e) { CloseMenu(); _openEditor(); }

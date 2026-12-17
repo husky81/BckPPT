@@ -14,7 +14,12 @@ using BckPPT.Services;
 namespace BckPPT.PowerPoint;
 
 /// <summary>떼어 낸 결과가 원래 쪽과 달라 멈췄다. 파일은 남기지 않았다.</summary>
-public sealed class FigureRefusedException(string message) : Exception(message);
+public sealed class FigureRefusedException(string message, IReadOnlyList<FigureFontUse> missingFonts, IReadOnlyList<RenderDifference> differences)
+    : Exception(message)
+{
+    public IReadOnlyList<FigureFontUse> MissingFonts { get; } = missingFonts;
+    public IReadOnlyList<RenderDifference> Differences { get; } = differences;
+}
 
 /// <summary>
 /// 한 쪽을 PPTX·PNG·PDF·json 한 벌로 떼어 낸다. 임시 폴더에서 다 만들어 확인한 뒤 한꺼번에 옮기므로,
@@ -41,7 +46,8 @@ public sealed class FigureExporter(IPptComService ppt, Func<string, bool>? isFon
         string directory = Path.GetFullPath(options.OutputDirectory);
         string Target(string extension) => Path.Combine(directory, name + extension);
         string pptx = Target(".pptx"), png = Target(".png"), pdf = Target(".pdf"), json = Target(".json"), bundle = Target(BundleExtension);
-        string[] targets = options.Bundle ? [pptx, png, pdf, json, bundle] : [pptx, png, pdf, json];
+        bool keepFiles = options.Output != FigureOutput.BundleOnly, keepBundle = options.Output != FigureOutput.Files;
+        string[] targets = [.. keepFiles ? new[] { pptx, png, pdf, json } : [], .. keepBundle ? new[] { bundle } : []];
 
         // overwrite여도 원래 문서는 덮어쓰지 않는다.
         if (targets.Contains(options.PresentationPath, StringComparer.OrdinalIgnoreCase))
@@ -57,7 +63,7 @@ public sealed class FigureExporter(IPptComService ppt, Func<string, bool>? isFon
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         try
         {
-            var made = ppt.ExtractFigure(new FigureExtractRequest(options.PresentationPath, options.Slides, work, options.LongEdgePx, targets), stop.Token);
+            var made = ppt.ExtractFigure(new FigureExtractRequest(options.PresentationPath, options.Slides, work, options.LongEdgePx, targets, SlideId: options.SlideId), stop.Token);
 
             var embedded = FigurePackage.ReadEmbeddedFonts(made.PptxPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var missing = made.Fonts.Concat(FigurePackage.ReadChartFonts(made.PptxPath))
@@ -74,18 +80,20 @@ public sealed class FigureExporter(IPptComService ppt, Func<string, bool>? isFon
 
             stop.Token.ThrowIfCancellationRequested();
             var files = new List<(string Source, string Target)> { (made.PptxPath, pptx), (made.Pages[0].FigurePng, png), (made.PdfPath, pdf), (manifest, json) };
-            if (options.Bundle)
+            if (keepBundle)
             {
                 string packed = Path.Combine(work, "bundle.zip");
                 WriteBundle(packed, files);
+                if (!keepFiles) files.Clear();
                 files.Add((packed, bundle));
                 stop.Token.ThrowIfCancellationRequested();
             }
             FilePublisher.Publish(files, options.Overwrite);
-            return new(pptx, png, pdf, json, size.Width, size.Height, made, missing, differences, leftovers, watch.Elapsed)
+            return new(keepFiles ? pptx : null, keepFiles ? png : null, keepFiles ? pdf : null, keepFiles ? json : null,
+                size.Width, size.Height, made, missing, differences, leftovers, watch.Elapsed)
             {
-                BundlePath = options.Bundle ? bundle : null,
-                OldBundlePath = !options.Bundle && File.Exists(bundle) ? bundle : null,
+                BundlePath = keepBundle ? bundle : null,
+                OldBundlePath = !keepBundle && File.Exists(bundle) ? bundle : null,
             };
         }
         catch (PptComTimeoutException)
@@ -133,7 +141,9 @@ public sealed class FigureExporter(IPptComService ppt, Func<string, bool>? isFon
             reasons.Add($"떼어 낸 쪽의 모양이 원래 {made.Pages[i].OriginSlide}쪽과 다릅니다: 왼쪽 {d.Left}·위 {d.Top}에서 {d.Width}×{d.Height}pt 안, " +
                         $"픽셀 {d.DifferentPixels:N0}개({d.Ratio:P3}).{cause} 사용자가 괜찮다고 하면 allow_render_diff=true로 다시 부르세요.");
         }
-        if (reasons.Count > 0) throw new FigureRefusedException(string.Join("\n", reasons));
+        if (reasons.Count > 0)
+            throw new FigureRefusedException(string.Join("\n", reasons), options.AllowMissingFonts ? [] : missing,
+                options.AllowRenderDiff ? [] : differences.OfType<RenderDifference>().ToList());
     }
 
     /// <summary>
