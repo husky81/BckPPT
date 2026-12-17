@@ -187,6 +187,56 @@ public sealed class PresentationCleanupTests : IDisposable
         Assert.Equal(quits == 1, note is null);
     }
 
+    [Theory]
+    [InlineData(-1, false, -1)]
+    [InlineData(0, false, 0)]
+    [InlineData(-1, true, 0)]   // 저장됨으로 되돌려, 닫을 때 묻지 않고 고침을 버렸다
+    public void 일부_쪽_PDF는_내보내는_동안_사용자가_고친_표시를_지우지_않는다(int before, bool edited, int after)
+    {
+        string pdf = path + ".pdf";
+        var prs = new FakePrintable { Saved = before };
+        prs.OnExport = () => { if (edited && prs.Exports == 1) prs.Saved = 0; };   // 첫 묶음을 내보내는 동안
+        prs.PrintOptions.Ranges.Add(2, 3);
+        prs.Saved = before;
+        try
+        {
+            Call("ExportPdfRuns", prs, pdf, new List<int> { 1, 3 }, false);
+            Assert.Equal(2, prs.Exports);
+            Assert.Equal(after, prs.Saved);
+            Assert.Equal((2, 3), Assert.Single(prs.PrintOptions.Ranges.Items));
+        }
+        finally { File.Delete(pdf); }
+    }
+
+    /// <summary>실제와 같이 인쇄 범위를 바꾸면 저장 안 됨이 된다.</summary>
+    public sealed class FakePrintable
+    {
+        public int Saved { get; set; } = -1;
+        public int Exports;
+        public Action OnExport;
+        public FakePrintOptions PrintOptions { get; }
+        public FakePrintable() => PrintOptions = new(this);
+        public void ExportAsFixedFormat(string path, int type, int intent, int frame, int order, int output, int hidden, object range, int rangeType,
+            string show, bool properties, bool irm, bool tags, bool bitmap, bool iso)
+        {
+            Exports++;
+            OnExport();
+            var builder = new UglyToad.PdfPig.Writer.PdfDocumentBuilder();
+            builder.AddPage(100, 100);
+            File.WriteAllBytes(path, builder.Build());
+        }
+    }
+    public sealed class FakePrintOptions(FakePrintable owner) { public int RangeType { get; set; } = 1; public FakeRanges Ranges { get; } = new(owner); }
+    public sealed record FakeRange(int Start, int End);
+    public sealed class FakeRanges(FakePrintable owner)
+    {
+        public List<(int, int)> Items { get; } = [];
+        public int Count => Items.Count;
+        public FakeRange Item(int i) => new(Items[i - 1].Item1, Items[i - 1].Item2);
+        public void ClearAll() { Items.Clear(); owner.Saved = 0; }
+        public FakeRange Add(int from, int to) { Items.Add((from, to)); owner.Saved = 0; return new(from, to); }
+    }
+
     public sealed class FakeApp
     {
         private int _visible;

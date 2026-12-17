@@ -1149,7 +1149,8 @@ public class PptComService : IPptComService
     /// <summary>
     /// 고른 쪽만 내보낸다(slides는 숨긴 쪽을 이미 뺀 목록). PowerPoint는 PrintOptions.Ranges에 범위를 여럿 넣어도
     /// 첫 범위만 내보내므로(2026-11-19 확인), 이어진 쪽 묶음마다 따로 내보내 PdfPig로 합친다.
-    /// 문서를 고치지 않는다 — 범위를 넣었던 PrintOptions와 저장 표시는 되돌린다.
+    /// 문서를 고치지 않는다 — 범위를 넣었던 PrintOptions는 되돌린다. 저장 표시는 범위를 바꾼 그 자리에서만 되돌린다:
+    /// 내보내는 동안(길면 몇 분) 사용자가 고쳤는데 끝에 「저장됨」으로 바꾸면, 닫을 때 묻지 않아 고침을 잃는다.
     /// </summary>
     private static void ExportPdfRuns(dynamic prs, string output, IReadOnlyList<int> slides, bool includeHidden)
     {
@@ -1160,8 +1161,6 @@ public class PptComService : IPptComService
             else runs.Add((i, i));
         }
 
-        bool wasSaved = true;
-        try { wasSaved = (int)prs.Saved == MsoTrue; } catch { }
         dynamic options = prs.PrintOptions;
         var oldRanges = new List<(int, int)>();
         int oldRangeType = PpPrintAll;
@@ -1180,8 +1179,12 @@ public class PptComService : IPptComService
                 string target = runs.Count == 1 ? output
                     : Path.Combine(Path.GetTempPath(), $"bckppt-pdf-{Guid.NewGuid():N}.pdf");
                 if (runs.Count > 1) parts.Add(target);
-                options.Ranges.ClearAll();
-                dynamic range = options.Ranges.Add(from, to);
+                dynamic? range = null;
+                KeepSavedFlag(prs, (Action)(() =>
+                {
+                    options.Ranges.ClearAll();
+                    range = options.Ranges.Add(from, to);
+                }));
                 ExportFixedFormat(prs, target, includeHidden, range, PpPrintSlideRange);
             }
             if (runs.Count > 1)
@@ -1192,13 +1195,24 @@ public class PptComService : IPptComService
             foreach (var part in parts) { try { File.Delete(part); } catch { } }
             try
             {
-                options.Ranges.ClearAll();
-                foreach (var (from, to) in oldRanges) options.Ranges.Add(from, to);
-                options.RangeType = oldRangeType;
+                KeepSavedFlag(prs, (Action)(() =>
+                {
+                    options.Ranges.ClearAll();
+                    foreach (var (from, to) in oldRanges) options.Ranges.Add(from, to);
+                    options.RangeType = oldRangeType;
+                }));
             }
             catch (Exception ex) { PptDiagnosticLog.Event("pdf-restore-ranges-failed", new { error = ex.GetBaseException().Message }); }
-            if (wasSaved) { try { prs.Saved = MsoTrue; } catch { } }
         }
+    }
+
+    /// <summary>문서 내용이 아닌 설정을 잠깐 바꾸는 일. 바로 앞에서 저장됨이 확실했을 때만 저장됨으로 되돌린다.</summary>
+    private static void KeepSavedFlag(dynamic prs, Action change)
+    {
+        bool saved = false;
+        try { saved = (int)prs.Saved == MsoTrue; } catch { }
+        try { change(); }
+        finally { if (saved) { try { prs.Saved = MsoTrue; } catch { } } }
     }
 
     /// <summary>
