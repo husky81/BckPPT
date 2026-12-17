@@ -61,7 +61,8 @@ public sealed record FigureExportOptions(
     int LongEdgePx = 4000,
     bool AllowMissingFonts = false,
     bool AllowRenderDiff = false,
-    bool Overwrite = false);
+    bool Overwrite = false,
+    bool Bundle = false);
 
 public sealed record FigureExportResult(
     string PptxPath,
@@ -74,4 +75,11 @@ public sealed record FigureExportResult(
     IReadOnlyList<FigureFontUse> MissingFonts,
     IReadOnlyList<RenderDifference?> Differences,
     IReadOnlyList<FigureLeftover> Leftovers,
-    TimeSpan Elapsed);
+    TimeSpan Elapsed)
+{
+    /// <summary>네 파일을 담은 ZIP. 만들지 않았으면 null.</summary>
+    public string? BundlePath { get; init; }
+
+    /// <summary>묶음 없이 내보냈는데 같은 이름으로 남아 있는 전의 묶음. 새 네 파일과 내용이 다를 수 있다.</summary>
+    public string? OldBundlePath { get; init; }
+}

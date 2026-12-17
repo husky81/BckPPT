@@ -1,5 +1,6 @@
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.IO.Compression;
 using System.Text.Json.Nodes;
 using BckPPT.Mcp;
 using BckPPT.Models;
@@ -49,8 +50,8 @@ public sealed class ExportFigureTests : IDisposable
         }
     }
 
-    private FigureExportOptions Options(bool fonts = false, bool diff = false, bool overwrite = false, string name = "그림") =>
-        new(Deck, [2], Out, name, AllowMissingFonts: fonts, AllowRenderDiff: diff, Overwrite: overwrite);
+    private FigureExportOptions Options(bool fonts = false, bool diff = false, bool overwrite = false, string name = "그림", bool bundle = false) =>
+        new(Deck, [2], Out, name, AllowMissingFonts: fonts, AllowRenderDiff: diff, Overwrite: overwrite, Bundle: bundle);
 
     private FigureExportResult Export(FigureExportOptions options) => new FigureExporter(_ppt, f => f != "없는 글꼴").Export(options);
 
@@ -144,6 +145,62 @@ public sealed class ExportFigureTests : IDisposable
     [InlineData(@"..\a")]
     [InlineData("a.")]
     public void 이름에_폴더를_받지_않는다(string name) => Assert.Throws<ArgumentException>(() => Export(Options(name: name)));
+
+    [Fact]
+    public void 묶음은_네_파일을_압축하지_않고_그대로_담는다()
+    {
+        var result = Export(Options(bundle: true));
+
+        Assert.Equal(Path.Combine(Out, "그림.figure.zip"), result.BundlePath);
+        Assert.Equal(5, Directory.GetFiles(Out).Length);
+        using (var zip = ZipFile.OpenRead(result.BundlePath!))
+        {
+            // 셀독스는 맨 위에 네 파일만 있어야 받는다.
+            Assert.Equal(["그림.json", "그림.pdf", "그림.png", "그림.pptx"], zip.Entries.Select(e => e.FullName).Order());
+            foreach (var entry in zip.Entries)
+            {
+                using var stream = entry.Open();
+                using var bytes = new MemoryStream();
+                stream.CopyTo(bytes);
+                Assert.Equal(File.ReadAllBytes(Path.Combine(Out, entry.Name)), bytes.ToArray());
+            }
+        }
+        var header = File.ReadAllBytes(result.BundlePath!);
+        Assert.Equal(0, BitConverter.ToUInt16(header, 8));                        // STORE
+        Assert.Equal(0x800, BitConverter.ToUInt16(header, 6) & 0x801);            // 이름은 UTF-8, 암호 없음
+        Assert.False(Directory.Exists(_ppt.LastFigureRequest!.WorkDirectory));
+        Assert.Contains(result.BundlePath!, _ppt.LastFigureRequest.Targets);
+    }
+
+    [Fact]
+    public void 전의_묶음은_overwrite일_때만_바꾸고_묶음_없이_내보내면_남은_것을_알린다()
+    {
+        Directory.CreateDirectory(Out);
+        string old = Path.Combine(Out, "그림.figure.zip");
+        File.WriteAllText(old, "옛 묶음");
+        Assert.Throws<IOException>(() => Export(Options(bundle: true)));
+        Assert.Null(_ppt.LastFigureRequest);
+        Assert.Single(Directory.GetFiles(Out));
+
+        var without = Export(Options());
+        Assert.Null(without.BundlePath);
+        Assert.Equal(old, without.OldBundlePath);
+        Assert.Equal("옛 묶음", File.ReadAllText(old));
+
+        var with = Export(Options(overwrite: true, bundle: true));
+        Assert.Null(with.OldBundlePath);
+        using var zip = ZipFile.OpenRead(old);
+        Assert.Equal(4, zip.Entries.Count);
+    }
+
+    [Fact]
+    public void 묶음을_놓지_못하면_네_파일도_남기지_않는다()
+    {
+        Directory.CreateDirectory(Path.Combine(Out, "그림.figure.zip"));   // 같은 이름의 폴더가 자리를 막고 있다
+        Assert.ThrowsAny<Exception>(() => Export(Options(bundle: true)));
+        Assert.Empty(Directory.GetFiles(Out));
+        Assert.False(Directory.Exists(_ppt.LastFigureRequest!.WorkDirectory));
+    }
 
     [Fact]
     public void 옮기다_실패하면_옛_파일을_되돌린다()
@@ -290,7 +347,7 @@ public sealed class ExportFigureTests : IDisposable
     {
         _ppt.OnExtractFigure = r => Extract(r, dot: true);
         var server = new McpServer(new McpToolCatalog(_ppt));
-        async Task<(bool Error, string Text)> Call(bool allow)
+        async Task<(bool Error, string Text)> Call(bool allow, bool bundle = false)
         {
             var body = new JsonObject
             {
@@ -298,7 +355,7 @@ public sealed class ExportFigureTests : IDisposable
                 ["params"] = new JsonObject
                 {
                     ["name"] = "export_figure",
-                    ["arguments"] = new JsonObject { ["file"] = Deck, ["slide"] = 2, ["output_dir"] = Out, ["allow_render_diff"] = allow },
+                    ["arguments"] = new JsonObject { ["file"] = Deck, ["slide"] = 2, ["output_dir"] = Out, ["allow_render_diff"] = allow, ["bundle"] = bundle, ["overwrite"] = allow },
                 },
             };
             var result = (await server.HandleBodyAsync(body.ToJsonString(), CancellationToken.None))!["result"]!;
@@ -315,6 +372,12 @@ public sealed class ExportFigureTests : IDisposable
         Assert.False(made.Error, made.Text);
         Assert.Contains("허락을 받아", made.Text);
         Assert.True(File.Exists(Path.Combine(Out, "원래 문서_p2.json")));
+        Assert.DoesNotContain("묶음", made.Text);
+
+        var bundled = await Call(true, bundle: true);
+        Assert.False(bundled.Error, bundled.Text);
+        Assert.Contains("원래 문서_p2.figure.zip", bundled.Text);
+        Assert.Contains("전에 만든 묶음", (await Call(true)).Text);
     }
 
     private static string Sha(string path) =>

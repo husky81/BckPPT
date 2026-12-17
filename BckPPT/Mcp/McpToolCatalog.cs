@@ -89,6 +89,7 @@ public sealed class McpToolCatalog
             }), ExportPdf);
         Add("export_figure",
             "한 쪽을 떼어 1쪽짜리 PPTX와 그것을 구운 PNG·PDF·기록(json)을 한 벌로 만든다. 셀독스 그림처럼 원본 PPT를 함께 보관할 때 쓴다. " +
+            $"사용자가 셀독스 화면에서 직접 골라 넣을 것이면 bundle=true로 네 파일을 담은 묶음({FigureExporter.BundleExtension})도 만든다. " +
             "열린 문서는 저장 안 한 고침까지 담고, 원래 문서는 고치거나 저장하지 않는다. 발표자 노트·댓글·쓰지 않는 마스터와 레이아웃은 뺀다. " +
             "이 PC에 없는 글꼴이 있거나 떼어 낸 모양이 원래 쪽과 다르면(쪽 번호는 원래 번호로 맞춘다) 파일을 남기지 않고 멈춘다 — " +
             "allow_ 인자는 그 이유를 사용자에게 알리고 허락받은 뒤에만 준다. " +
@@ -105,6 +106,7 @@ public sealed class McpToolCatalog
                     ["allow_missing_fonts"] = new JsonObject { ["type"] = "boolean", ["description"] = "없는 글꼴이 다른 글꼴로 그려져도 진행(기본 false, json에 남는다)" },
                     ["allow_render_diff"] = new JsonObject { ["type"] = "boolean", ["description"] = "떼어 낸 모양이 원래 쪽과 달라도 진행(기본 false, json에 남는다)" },
                     ["overwrite"] = new JsonObject { ["type"] = "boolean", ["description"] = "같은 이름의 파일이 있으면 덮어쓰기(기본 false). 원래 문서는 덮어쓰지 않는다" },
+                    ["bundle"] = new JsonObject { ["type"] = "boolean", ["description"] = $"네 파일에 더해 그 넷을 담은 묶음 「이름{FigureExporter.BundleExtension}」도 만든다(기본 false)" },
                 },
             }, "slide", "output_dir"), ExportFigure);
         Add("render_slide", "슬라이드를 PNG로 렌더해 그림으로 돌려준다. 고친 뒤 넘침·겹침을 눈으로 확인할 때 쓴다",
@@ -817,7 +819,8 @@ public sealed class McpToolCatalog
             LongEdgePx: ToolArgs.OptionalInt(args, "long_edge_px") ?? 4000,
             AllowMissingFonts: ToolArgs.OptionalBool(args, "allow_missing_fonts") == true,
             AllowRenderDiff: ToolArgs.OptionalBool(args, "allow_render_diff") == true,
-            Overwrite: ToolArgs.OptionalBool(args, "overwrite") == true);
+            Overwrite: ToolArgs.OptionalBool(args, "overwrite") == true,
+            Bundle: ToolArgs.OptionalBool(args, "bundle") == true);
 
         FigureExportResult r;
         try { r = await Task.Run(() => new FigureExporter(_ppt).Export(options, ct), ct); }
@@ -834,6 +837,10 @@ public sealed class McpToolCatalog
         text.AppendLine($"{made.SourceName} {slide}쪽을 떼어 냈습니다: {directory} ({r.Elapsed.TotalSeconds:0.0}초)");
         foreach (var file in new[] { r.PptxPath, r.PngPath, r.PdfPath, r.JsonPath })
             text.AppendLine($"- {Path.GetFileName(file)} {FormatBytes(SafeLength(file))}" + (file == r.PngPath ? $", {r.PngWidth}×{r.PngHeight}px" : ""));
+        if (r.BundlePath is { } bundle)
+            text.AppendLine($"- {Path.GetFileName(bundle)} {FormatBytes(SafeLength(bundle))}, 위 네 파일을 담은 묶음(셀독스에서는 이 파일 하나만 고르면 됨)");
+        if (r.OldBundlePath is { } old)
+            text.AppendLine($"- 주의: 전에 만든 묶음 {Path.GetFileName(old)}이 그대로 있습니다. 이번 네 파일과 다를 수 있으니 쓰지 말고, 묶음이 필요하면 bundle=true, overwrite=true로 다시 부르세요.");
         if (made.HadUnsavedChanges) text.AppendLine("- 열린 문서의 저장 안 한 고침까지 담았습니다(문서는 저장하지 않음).");
         if (made.Pages.Any(p => p.WasHidden)) text.AppendLine("- 원래 숨긴 쪽이라 떼어 낸 PPTX에서는 숨김을 풀었습니다.");
         text.AppendLine(r.Differences.FirstOrDefault(d => d is not null) is { } diff

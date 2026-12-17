@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Encodings.Web;
@@ -23,6 +24,9 @@ public sealed class FigureExporter(IPptComService ppt, Func<string, bool>? isFon
 {
     public const int MinLongEdge = 200, MaxLongEdge = 8000;   // 더 크면 PowerPoint가 거절한다
 
+    /// <summary>네 파일을 담은 묶음의 확장자. 셀독스가 이 파일 하나만 골라도 받는다.</summary>
+    public const string BundleExtension = ".figure.zip";
+
     private const string WorkPrefix = "bckppt-figure-";
     private static readonly TimeSpan StaleAfter = TimeSpan.FromDays(1);
     private static readonly JsonSerializerOptions JsonFormat = new() { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
@@ -36,8 +40,8 @@ public sealed class FigureExporter(IPptComService ppt, Func<string, bool>? isFon
         string name = ValidName(options.Name);
         string directory = Path.GetFullPath(options.OutputDirectory);
         string Target(string extension) => Path.Combine(directory, name + extension);
-        string pptx = Target(".pptx"), png = Target(".png"), pdf = Target(".pdf"), json = Target(".json");
-        string[] targets = [pptx, png, pdf, json];
+        string pptx = Target(".pptx"), png = Target(".png"), pdf = Target(".pdf"), json = Target(".json"), bundle = Target(BundleExtension);
+        string[] targets = options.Bundle ? [pptx, png, pdf, json, bundle] : [pptx, png, pdf, json];
 
         // overwrite여도 원래 문서는 덮어쓰지 않는다.
         if (targets.Contains(options.PresentationPath, StringComparer.OrdinalIgnoreCase))
@@ -69,8 +73,20 @@ public sealed class FigureExporter(IPptComService ppt, Func<string, bool>? isFon
             File.WriteAllText(manifest, Manifest(options.PresentationPath, name, made, missing, differences, leftovers, size).ToJsonString(JsonFormat));
 
             stop.Token.ThrowIfCancellationRequested();
-            FilePublisher.Publish([(made.PptxPath, pptx), (made.Pages[0].FigurePng, png), (made.PdfPath, pdf), (manifest, json)], options.Overwrite);
-            return new(pptx, png, pdf, json, size.Width, size.Height, made, missing, differences, leftovers, watch.Elapsed);
+            var files = new List<(string Source, string Target)> { (made.PptxPath, pptx), (made.Pages[0].FigurePng, png), (made.PdfPath, pdf), (manifest, json) };
+            if (options.Bundle)
+            {
+                string packed = Path.Combine(work, "bundle.zip");
+                WriteBundle(packed, files);
+                files.Add((packed, bundle));
+                stop.Token.ThrowIfCancellationRequested();
+            }
+            FilePublisher.Publish(files, options.Overwrite);
+            return new(pptx, png, pdf, json, size.Width, size.Height, made, missing, differences, leftovers, watch.Elapsed)
+            {
+                BundlePath = options.Bundle ? bundle : null,
+                OldBundlePath = !options.Bundle && File.Exists(bundle) ? bundle : null,
+            };
         }
         catch (PptComTimeoutException)
         {
@@ -179,6 +195,21 @@ public sealed class FigureExporter(IPptComService ppt, Func<string, bool>? isFon
         };
     }
 
+    /// <summary>
+    /// 네 파일을 바이트 그대로 맨 위에 담는다. 셀독스는 파일이 넷이 아니거나 폴더가 있으면 거절하므로 다른 것을 넣지 않는다.
+    /// 이미 압축된 형식이라 다시 압축하지 않는다.
+    /// </summary>
+    private static void WriteBundle(string path, IReadOnlyList<(string Source, string Target)> files)
+    {
+        using var zip = ZipFile.Open(path, ZipArchiveMode.Create);
+        foreach (var (source, target) in files)
+        {
+            using var from = OpenShared(source);
+            using var to = zip.CreateEntry(Path.GetFileName(target), CompressionLevel.NoCompression).Open();
+            from.CopyTo(to);
+        }
+    }
+
     private static JsonObject FileEntry(string path, string publishedName) => new()
     {
         ["file"] = publishedName, ["sha256"] = Sha256(path), ["bytes"] = new FileInfo(path).Length,
@@ -186,10 +217,13 @@ public sealed class FigureExporter(IPptComService ppt, Func<string, bool>? isFon
 
     private static string Sha256(string path)
     {
-        // PowerPoint가 연 파일도 읽기는 된다.
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var stream = OpenShared(path);
         return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
     }
+
+    /// <summary>PowerPoint가 연 파일도 읽기는 된다.</summary>
+    private static FileStream OpenShared(string path) =>
+        new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
 
     private static string ProductVersion() =>
         typeof(FigureExporter).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "0.0.0";
