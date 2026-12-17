@@ -1,49 +1,65 @@
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using BckPPT.Models;
 using BckPPT.PowerPoint;
 
 namespace BckPPT.Services;
 
-// 한 쪽을 1쪽 PPTX·PNG·PDF로 떼어 내기(export_figure). 원래 문서에는 SaveCopyAs와 쪽 렌더만 부른다 —
-// 둘 다 문서의 저장 표시·이름·보고 있는 쪽을 바꾸지 않는다(2026-12-17 실측). 고치는 것은 모두 임시 폴더의 사본이다.
+// 한 쪽을 1쪽 PPTX·PNG·PDF로 떼어 내기(export_figure). 원래 문서에는 SaveCopyAs와 쪽 렌더(Slide.Export), 값 읽기만 부른다.
+// 고치는 것은 모두 임시 폴더의 사본이다. 저장 표시가 그래도 바뀌는지는 단계마다 보고 알린다(WatchSaved).
 public partial class PptComService
 {
     private const int PpSaveAsOpenXmlPresentation = 24;
 
     public FigureExtraction ExtractFigure(FigureExtractRequest request, CancellationToken cancellationToken = default)
+        => ExtractFigureWith(TryGetActiveInstance, () =>
+        {
+            var type = Type.GetTypeFromProgID("PowerPoint.Application")
+                ?? throw new InvalidOperationException("PowerPoint가 설치되어 있지 않습니다.");
+            return Activator.CreateInstance(type)!;   // 보이지 않게 띄우고 끝에 끈다(ExportPdf와 같다)
+        }, request, cancellationToken);
+
+    private static FigureExtraction ExtractFigureWith(Func<object?> findRunning, Func<object> start, FigureExtractRequest request, CancellationToken cancellationToken)
         => RunOnStaLong(() =>
         {
-            dynamic? app = null;
             bool started = false;
-            try
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                app = TryGetActiveInstance();
-                if (app is null)
-                {
-                    var type = Type.GetTypeFromProgID("PowerPoint.Application")
-                        ?? throw new InvalidOperationException("PowerPoint가 설치되어 있지 않습니다.");
-                    app = Activator.CreateInstance(type)!;   // 보이지 않게 띄우고 끝에 끈다(ExportPdf와 같다)
-                    started = true;
-                    PptDiagnosticLog.Event("figure-started-powerpoint", new { request.PresentationPath });
-                }
-                FigureExtraction result = ExtractFigureCore(app, request, cancellationToken);
-                if (started)
-                {
-                    (bool Quit, string? Note) quit = QuitStartedPowerPoint(app);
-                    started = false;
-                    if (quit.Note is { } note) result = result with { Notes = [.. result.Notes, note] };
-                }
-                return result;
-            }
+            try { return ExtractFigureOnSta(findRunning, start, request, cancellationToken, ref started); }
             finally
             {
-                if (started) { try { QuitStartedPowerPoint(app!); } catch { } }
+                // Quit만으로는 PowerPoint 프로세스가 끝나지 않는다. 쪽·도형을 가리키는 COM 참조가 남아 있으면 GC 때까지 떠 있다.
+                if (started) { GC.Collect(); GC.WaitForPendingFinalizers(); }
                 // 시간 초과로 부른 쪽이 이미 돌아갔으면 여기서 치운다.
                 if (cancellationToken.IsCancellationRequested) FigureExporter.DeleteWork(request.WorkDirectory);
             }
-        }, request.Timeout ?? DefaultPdfTimeout);
+        }, request.Timeout ?? DefaultPdfTimeout, nameof(ExtractFigure));
+
+    // 따로 둔 메서드여야 돌아온 뒤 GC가 COM 참조를 거둘 수 있다.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static FigureExtraction ExtractFigureOnSta(Func<object?> findRunning, Func<object> start, FigureExtractRequest request, CancellationToken ct, ref bool started)
+    {
+        ct.ThrowIfCancellationRequested();
+        dynamic? app = findRunning();
+        bool quitLater = false;
+        if (app is null)
+        {
+            app = start();
+            started = quitLater = true;
+            PptDiagnosticLog.Event("figure-started-powerpoint", new { request.PresentationPath });
+        }
+        try
+        {
+            FigureExtraction result = ExtractFigureCore(app, request, ct);
+            if (!quitLater) return result;
+            quitLater = false;
+            ReleaseComReferences();
+            (bool Quit, string? Note) quit = QuitStartedPowerPoint(app);
+            return quit.Note is { } note ? result with { Notes = [.. result.Notes, note] } : result;
+        }
+        finally { if (quitLater) { ReleaseComReferences(); try { QuitStartedPowerPoint(app); } catch { } } }
+
+        static void ReleaseComReferences() { GC.Collect(); GC.WaitForPendingFinalizers(); }
+    }
 
     private static FigureExtraction ExtractFigureCore(dynamic app, FigureExtractRequest request, CancellationToken ct)
     {
@@ -58,13 +74,14 @@ public partial class PptComService
 
         // 1. 원래 문서: 사본 저장과 비교용 렌더만.
         dynamic? source = FindOpenPresentation(app, request.PresentationPath);
-        bool fromOpen = source is not null, unsaved = false;
-        if (!fromOpen)
+        bool fromOpen = source is not null, openedHere = !fromOpen, unsaved = false;
+        if (openedHere)
         {
             // 암호 걸린 파일을 열면 사용자의 PowerPoint에 암호 창이 떠 멈춘다.
-            if (Path.GetExtension(request.PresentationPath).ToLowerInvariant() is ".pptx" or ".pptm" && !FigurePackage.IsZip(request.PresentationPath))
-                throw new InvalidOperationException("암호나 권한이 걸린 문서입니다. 암호를 푼 사본으로 다시 해 주세요.");
+            if (FigurePackage.ProtectionReason(request.PresentationPath) is { } reason) throw new InvalidOperationException(reason);
             source = OpenOwned(app, request.PresentationPath, MsoTrue, MsoFalse, MsoFalse);
+            // 같은 파일이 다른 이름(OneDrive 주소 등)으로 열려 있으면 PowerPoint가 사용자의 문서를 그대로 돌려준다.
+            fromOpen = (int)source.Windows.Count > 0;
         }
         float width, height;
         int total, pixelWidth, pixelHeight;
@@ -72,6 +89,7 @@ public partial class PptComService
         try
         {
             if (fromOpen) unsaved = (int)source!.Saved != MsoTrue;
+            bool watching = fromOpen && !unsaved;
             sourceName = (string)source!.Name;
             total = (int)source.Slides.Count;
             foreach (int slide in request.Slides)
@@ -83,18 +101,33 @@ public partial class PptComService
             pixelHeight = Math.Max(1, (int)Math.Round(height * scale));
 
             source.SaveCopyAs(copy, PpSaveAsOpenXmlPresentation);
+            unsaved |= WatchSaved("사본 저장");   // 사본을 뜨는 사이 사용자가 고쳤다면 그 고침이 들어 있을 수 있다
             foreach (int slide in request.Slides)
             {
+                ct.ThrowIfCancellationRequested();
                 dynamic page = source.Slides[slide];
                 string png = Path.Combine(request.WorkDirectory, $"source-{slide}.png");
                 page.Export(png, "PNG", pixelWidth, pixelHeight);
                 pages.Add((slide, (int)page.SlideID, png, (int)page.SlideShowTransition.Hidden == MsoTrue));
+                WatchSaved("쪽 그리기");
+            }
+
+            // 저장됨이던 문서가 저장 안 됨으로 바뀌었는지. 그사이 사용자가 고친 것일 수도 있어 표시를 되돌리지 않는다 —
+            // 되돌리면 PowerPoint가 닫을 때 묻지 않아 사용자의 고침을 잃는다.
+            bool WatchSaved(string stage)
+            {
+                if (!watching || (int)source!.Saved == MsoTrue) return false;
+                watching = false;
+                PptDiagnosticLog.Event("figure-source-saved-changed", new { stage, request.PresentationPath });
+                notes.Add($"열린 문서의 저장 표시가 「저장 안 됨」으로 바뀌었습니다({stage} 뒤). 이 도구는 문서를 고치지 않았습니다. " +
+                          "그사이 사용자가 고쳤을 수 있어 표시를 되돌리지 않았습니다.");
+                return true;
             }
         }
-        finally { if (!fromOpen) SafeClose(source); }
+        finally { if (openedHere) SafeClose(source); }   // 창이 있는 사용자의 문서면 닫지 않고 손을 뗀다
 
-        if (!FigurePackage.IsZip(copy))
-            throw new InvalidOperationException("암호나 권한이 걸린 문서라 쪽을 떼어 낼 수 없습니다. 암호를 푼 사본으로 다시 해 주세요.");
+        // 쓰기 암호도 본다: 사본을 고치려고 열 때 사용자의 PowerPoint에 암호 창이 뜬다.
+        if (FigurePackage.ProtectionReason(copy) is { } blocked) throw new InvalidOperationException(blocked);
         ct.ThrowIfCancellationRequested();
 
         // 2. 사본에서 나머지를 지운다. 편집을 막는 내장 글꼴이 있으면 사본이 읽기 전용으로 열려 지울 수 없다.

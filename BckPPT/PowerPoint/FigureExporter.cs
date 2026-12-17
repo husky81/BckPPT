@@ -23,6 +23,8 @@ public sealed class FigureExporter(IPptComService ppt, Func<string, bool>? isFon
 {
     public const int MinLongEdge = 200, MaxLongEdge = 8000;   // 더 크면 PowerPoint가 거절한다
 
+    private const string WorkPrefix = "bckppt-figure-";
+    private static readonly TimeSpan StaleAfter = TimeSpan.FromDays(1);
     private static readonly JsonSerializerOptions JsonFormat = new() { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private readonly Func<string, bool> _isFontAvailable = isFontAvailable ?? FontAvailability.IsAvailable;
 
@@ -46,7 +48,8 @@ public sealed class FigureExporter(IPptComService ppt, Func<string, bool>? isFon
                                   "덮어쓰려면 overwrite=true, 아니면 name을 바꾸세요.");
 
         var watch = Stopwatch.StartNew();
-        string work = Directory.CreateTempSubdirectory("bckppt-figure-").FullName;
+        SweepStaleWork(Path.GetTempPath(), DateTime.UtcNow - StaleAfter);
+        string work = Directory.CreateTempSubdirectory(WorkPrefix).FullName;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         try
         {
@@ -75,6 +78,20 @@ public sealed class FigureExporter(IPptComService ppt, Func<string, bool>? isFon
             throw;
         }
         finally { DeleteWork(work); }
+    }
+
+    /// <summary>
+    /// 전에 못 지운 작업 폴더를 지운다. PowerPoint가 사본을 놓지 않았거나 BckPPT가 도중에 꺼지면 문서 사본이 임시 폴더에 남는다.
+    /// 다른 BckPPT가 지금 쓰는 폴더를 건드리지 않게 오래된 것만 지운다.
+    /// </summary>
+    public static void SweepStaleWork(string root, DateTime olderThanUtc)
+    {
+        try
+        {
+            foreach (var directory in Directory.GetDirectories(root, WorkPrefix + "*"))
+                if (Directory.GetLastWriteTimeUtc(directory) < olderThanUtc) DeleteWork(directory);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     internal static void DeleteWork(string work)

@@ -71,6 +71,13 @@ public sealed class PdfExportLiveTests
             dynamic prs = app.Presentations.Open(opened, 0, 0, 0);
             try
             {
+                // 인쇄 범위를 바꿨다 되돌려도 저장됨이 그대로여야 한다.
+                Assert.Equal(-1, (int)prs.Saved);
+                var clean = await Call(new JsonObject { ["file"] = opened, ["slides"] = new JsonArray(1, 4), ["overwrite"] = true });
+                Assert.True(clean.Ok, clean.Text);
+                Assert.Equal(-1, (int)prs.Saved);
+                File.Delete(Path.ChangeExtension(opened, ".pdf"));
+
                 prs.Slides[1].Shapes[1].TextFrame.TextRange.Text = "UNSAVED EDIT";
                 var dirty = await Call(new JsonObject { ["file"] = opened, ["slides"] = "1" });
                 Assert.True(dirty.Ok, dirty.Text);

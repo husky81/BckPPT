@@ -1,4 +1,5 @@
 using System.IO;
+using System.IO.Compression;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using BckPPT.Models;
@@ -22,6 +23,52 @@ public static partial class FigurePackage
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         Span<byte> head = stackalloc byte[2];
         return stream.ReadAtLeast(head, 2, throwOnEndOfStream: false) == 2 && head.SequenceEqual("PK"u8);
+    }
+
+    /// <summary>PowerPoint가 암호를 묻거나 쪽을 떼어 낼 수 없는 문서면 그 이유. 열어 보지 않고 파일만 읽는다. 아니면 null.</summary>
+    public static string? ProtectionReason(string path)
+    {
+        const string retry = " 암호를 푼 사본으로 다시 해 주세요.";
+        if (IsZip(path))
+        {
+            try
+            {
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var zip = new ZipArchive(stream, ZipArchiveMode.Read);
+                if (zip.GetEntry("ppt/presentation.xml") is not { } entry) return null;
+                using var xml = entry.Open();
+                return XDocument.Load(xml).Root?.Element(P + "modifyVerifier") is null ? null : "쓰기 암호가 걸린 문서입니다." + retry;
+            }
+            catch (Exception ex) when (ex is InvalidDataException or System.Xml.XmlException) { return null; }   // 망가진 파일은 PowerPoint가 알린다
+        }
+        return Path.GetExtension(path).ToLowerInvariant() is ".ppt" or ".pps" or ".pot"
+            ? IsEncryptedBinary(path) ? "암호가 걸린 문서입니다." + retry : null
+            : "암호나 권한이 걸린 문서입니다." + retry;
+    }
+
+    /// <summary>
+    /// 옛 형식(.ppt)에 열기 암호가 있는지. CurrentUserAtom(형식 0x0FF6, 크기 0x14)의 headerToken이 0xF3D1C4DF면 암호화된 파일이다([MS-PPT] 2.3.2).
+    /// 이 값들은 첫 64바이트 조각 안에 이어져 있어 복합 문서를 풀지 않고 찾을 수 있다.
+    /// </summary>
+    private static bool IsEncryptedBinary(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        const int length = 16;
+        var buffer = new byte[1 << 20];
+        int kept = 0, read;
+        while ((read = stream.Read(buffer, kept, buffer.Length - kept)) > 0)
+        {
+            int end = kept + read;
+            for (int i = 0; i + length <= end; i++)
+            {
+                int hit = buffer.AsSpan(i, end - i).IndexOf((ReadOnlySpan<byte>)[0x00, 0x00, 0xF6, 0x0F]);
+                if (hit < 0 || (i += hit) + length > end) break;
+                if (buffer.AsSpan(i + 8, 8).SequenceEqual((ReadOnlySpan<byte>)[0x14, 0, 0, 0, 0xDF, 0xC4, 0xD1, 0xF3])) return true;
+            }
+            kept = Math.Min(length - 1, end);
+            buffer.AsSpan(end - kept, kept).CopyTo(buffer);
+        }
+        return false;
     }
 
     /// <summary>노트·댓글과, 지운 쪽의 흔적(미리보기 그림·편집 기록)을 뺀다.</summary>
