@@ -104,7 +104,9 @@ public sealed class FigureExporter(IPptComService ppt, Func<string, bool>? isFon
     }
 
     /// <summary>
-    /// 한 벌의 기록. 쪽마다 다른 것(원래 쪽 번호·PNG·렌더 차이)은 slides 배열에 둔다 — 쪽 범위를 받게 되면 항목만 늘어난다.
+    /// 한 벌의 기록. kind부터 origin까지는 셀독스 figure_source와 이름이 같아 그대로 옮겨 담는다
+    /// (cellbox-editor docs/plan-ppt-source-figure.md §3.1 — 바꿀 때 함께 맞춘다).
+    /// 쪽마다 다른 것은 slides 배열에 둔다. 쪽 범위를 받게 되면 항목만 늘고, 한 쪽일 때의 값인 png_sha256·origin.slide만 빠진다.
     /// 파일과 함께 남에게 갈 수 있으므로 경로와 문서 속성 값은 적지 않는다.
     /// </summary>
     private static JsonObject Manifest(string source, string name, FigureExtraction made, IReadOnlyList<FigureFontUse> missing,
@@ -133,11 +135,11 @@ public sealed class FigureExporter(IPptComService ppt, Func<string, bool>? isFon
         }
         return new JsonObject
         {
-            ["kind"] = "bckppt-figure",
+            ["kind"] = "pptx-figure",
             ["v"] = 1,
-            ["pptx"] = FileEntry(made.PptxPath, name + ".pptx"),
-            ["pdf"] = FileEntry(made.PdfPath, name + ".pdf"),
-            ["slides"] = slides,
+            ["pptx_sha256"] = Sha256(made.PptxPath),
+            ["pdf_sha256"] = Sha256(made.PdfPath),
+            ["png_sha256"] = slides[0]!["png"]!["sha256"]!.GetValue<string>(),
             ["slide_size_pt"] = new JsonArray(Math.Round(made.SlideWidth, 2), Math.Round(made.SlideHeight, 2)),
             ["fonts_missing"] = new JsonArray(missing.Select(f => (JsonNode)f.FontName).ToArray()),
             ["renderer"] = $"powerpoint/{made.PowerPointVersion} bckppt/{ProductVersion()}",
@@ -145,11 +147,13 @@ public sealed class FigureExporter(IPptComService ppt, Func<string, bool>? isFon
             ["origin"] = new JsonObject
             {
                 ["file_name"] = made.SourceName,
+                ["slide"] = made.Pages[0].OriginSlide,
                 ["sha256"] = File.Exists(source) ? Sha256(source) : null,
                 ["slide_count"] = made.SourceSlideCount,
                 // true면 sha256은 디스크에 저장된 판의 것이고, 떼어 낸 쪽에는 그 뒤의 고침이 들어 있을 수 있다.
                 ["unsaved_changes"] = made.HadUnsavedChanges,
             },
+            ["slides"] = slides,
             ["leftovers"] = new JsonArray(leftovers.Select(l => (JsonNode)new JsonObject
             {
                 ["kind"] = l.Kind, ["slide"] = l.Slide, ["name"] = l.Name, ["detail"] = l.ManifestDetail,

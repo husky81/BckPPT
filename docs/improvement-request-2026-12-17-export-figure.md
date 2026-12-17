@@ -30,7 +30,7 @@
 
 1~6 을 구현했다. 요청과 다르거나 더한 것:
 
-- json 은 쪽마다 다른 것(`origin_slide`·`png`·`render_diff`)을 `slides` 배열에 둔다. `pptx`·`pdf` 는 한 벌에 하나다. 지금은 한 쪽만 받는다.
+- json 은 계획 §3.1 `figure_source` 와 이름이 같은 필드(`kind`~`origin`)를 최상위에 두고, 쪽마다 다른 것(`origin_slide`·`png`·`render_diff`)은 `slides` 배열에 둔다. 더한 필드는 `slides`·`leftovers`·`origin.slide_count`·`origin.unsaved_changes`. 지금은 한 쪽만 받는다. 쪽 범위가 되면 `png_sha256`·`origin.slide` 만 빠진다.
 - 노트·댓글·마스터 말고도 지운 쪽이 드러나는 것을 함께 뺀다: 구역·재구성한 쇼 이름, 댓글 작성자 목록, 원래 첫 쪽의 미리보기 그림, 편집 기록.
 - 남는 정보에 숨긴 도형, 도형 태그(`BCKPPT_SOURCE` 에 원본 그림 경로가 있다), 대체 글 속 경로, 사용자 XML 을 더했다. json 에는 경로와 속성 값을 적지 않는다.
 - 숨긴 쪽을 떼면 숨김을 풀고 알린다.

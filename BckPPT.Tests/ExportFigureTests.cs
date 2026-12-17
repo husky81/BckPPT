@@ -69,8 +69,14 @@ public sealed class ExportFigureTests : IDisposable
         Assert.Equal(["그림.json", "그림.pdf", "그림.png", "그림.pptx"], Directory.GetFiles(Out).Select(Path.GetFileName).Order());
         var text = File.ReadAllText(result.JsonPath);
         var json = JsonNode.Parse(text)!;
-        Assert.Equal(Sha(result.PptxPath), json["pptx"]!["sha256"]!.GetValue<string>());
-        Assert.Equal(Sha(result.PdfPath), json["pdf"]!["sha256"]!.GetValue<string>());
+        Assert.Equal(Sha(result.PptxPath), json["pptx_sha256"]!.GetValue<string>());
+        Assert.Equal(Sha(result.PdfPath), json["pdf_sha256"]!.GetValue<string>());
+        Assert.Equal(Sha(result.PngPath), json["png_sha256"]!.GetValue<string>());
+        // 셀독스 figure_source(계획 §3.1)와 같은 이름들. 바꾸면 그쪽도 함께 고친다.
+        Assert.Equal("pptx-figure", json["kind"]!.GetValue<string>());
+        foreach (var key in new[] { "v", "renderer", "rendered_at", "slide_size_pt", "fonts_missing" }) Assert.NotNull(json[key]);
+        Assert.Equal("원래 문서.pptx", json["origin"]!["file_name"]!.GetValue<string>());
+        Assert.Equal(2, json["origin"]!["slide"]!.GetValue<int>());
         var slide = Assert.Single(json["slides"]!.AsArray())!;
         Assert.Equal(2, slide["origin_slide"]!.GetValue<int>());
         Assert.Equal(Sha(result.PngPath), slide["png"]!["sha256"]!.GetValue<string>());
