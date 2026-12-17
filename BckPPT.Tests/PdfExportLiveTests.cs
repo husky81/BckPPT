@@ -39,11 +39,17 @@ public sealed class PdfExportLiveTests
             return (ok, text);
         }
 
+        bool cold = System.Diagnostics.Process.GetProcessesByName("POWERPNT").Length == 0;
         try
         {
             var full = await Call(new JsonObject { ["file"] = deck });
             Assert.True(full.Ok, full.Text);
             Assert.Contains("5쪽", full.Text);                       // 6쪽 중 숨긴 1쪽 뺌
+            if (cold)   // PDF 때문에 띄운 PowerPoint는 남지 않는다
+            {
+                for (int i = 0; i < 100 && System.Diagnostics.Process.GetProcessesByName("POWERPNT").Length > 0; i++) await Task.Delay(200);
+                Assert.Empty(System.Diagnostics.Process.GetProcessesByName("POWERPNT"));
+            }
             Assert.True(File.Exists(Path.ChangeExtension(deck, ".pdf")));
 
             var again = await Call(new JsonObject { ["file"] = deck });
@@ -79,7 +85,12 @@ public sealed class PdfExportLiveTests
                 Assert.Equal(0, (int)prs.Saved);                         // 저장 표시를 건드리지 않았다
                 Assert.Equal("UNSAVED EDIT", (string)prs.Slides[1].Shapes[1].TextFrame.TextRange.Text);
             }
-            finally { prs.Saved = -1; prs.Close(); }
+            finally
+            {
+                prs.Saved = -1;
+                prs.Close();
+                if ((int)app.Presentations.Count == 0 && (int)app.Visible == 0) app.Quit();   // 시험이 띄운 것만
+            }
 
             var big = Environment.GetEnvironmentVariable("BCKPPT_LIVE_PDF_BIG");
             if (!string.IsNullOrEmpty(big))
