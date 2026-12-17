@@ -4,6 +4,7 @@ using BckPPT.Services;
 
 namespace BckPPT.Tests;
 
+[Collection("PptDiagnosticLog")]   // 같은 COM 스레드·소유 목록을 쓰는 시험과 겹치지 않게
 public sealed class PresentationCleanupTests : IDisposable
 {
     private static readonly Type Service = typeof(PptComService);
@@ -170,8 +171,29 @@ public sealed class PresentationCleanupTests : IDisposable
         Assert.True(held.CanRead);
     }
 
+    [Theory]
+    [InlineData("비어 있음", 1)]
+    [InlineData("문서", 0)]
+    [InlineData("빈 창", 0)]
+    [InlineData("응답 없음", 0)]   // 문서 수를 0으로 보고 껐다
+    public void 새로_띄운_PowerPoint는_사용자가_안_쓰는_것이_확실할_때만_끈다(string state, int quits)
+    {
+        var app = new FakeApp { NotResponding = state == "응답 없음" };
+        if (state == "문서") app.Presentations.Open(path, 0, 0, 0);
+        if (state == "빈 창") app.Visible = -1;
+        var (quit, note) = ((bool, string))Call("QuitStartedPowerPoint", app);
+        Assert.Equal(quits, app.QuitCalls);
+        Assert.Equal(quits == 1, quit);
+        Assert.Equal(quits == 1, note is null);
+    }
+
     public sealed class FakeApp
     {
+        private int _visible;
+        public bool NotResponding;
+        public int QuitCalls;
+        public int Visible { get => NotResponding ? throw new IOException("busy") : _visible; set => _visible = value; }
+        public void Quit() => QuitCalls++;
         public FakeCollection Presentations { get; }
         public FakeApp() { Presentations = new(this); }
     }

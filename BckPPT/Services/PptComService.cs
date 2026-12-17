@@ -1222,18 +1222,38 @@ public class PptComService : IPptComService
             false);                  // UseISO19005_1
     }
 
-    /// <summary>BckPPT가 PDF 때문에 새로 띄운 PowerPoint를 끈다. 그 사이 다른 문서가 열렸으면 끄지 않고 보이게 한다.</summary>
+    /// <summary>
+    /// BckPPT가 새로 띄운 PowerPoint를 끈다. PowerPoint는 한 프로세스라 그 사이 사용자가 열면 같은 것을 쓴다 —
+    /// 문서가 있거나 창이 보이거나, 문서 수를 읽지 못해 알 수 없으면 끄지 않는다.
+    /// </summary>
     private static (bool Quit, string? Note) QuitStartedPowerPoint(dynamic app)
     {
-        int count = 0;
-        try { count = (int)app.Presentations.Count; } catch { }
+        RetryPendingCloses();   // 우리가 닫지 못한 문서를 사용자 문서로 세지 않게
+        int count;
+        bool visible;
+        try { count = (int)app.Presentations.Count; visible = (int)app.Visible == MsoTrue; }
+        catch (Exception ex)
+        {
+            PptDiagnosticLog.Event("pdf-powerpoint-kept", new { error = ex.GetBaseException().Message });
+            return (false, "PowerPoint가 응답하지 않아 사용자 문서가 있는지 알 수 없어 끄지 않았습니다. 창 없이 남아 있을 수 있습니다.");
+        }
+        if (count == 0 && visible)
+        {
+            PptDiagnosticLog.Event("pdf-powerpoint-kept", new { presentations = 0, visible });
+            return (false, "PowerPoint 창이 열려 있어 끄지 않았습니다.");
+        }
         if (count > 0)
         {
             try { app.Visible = MsoTrue; } catch { }
             PptDiagnosticLog.Event("pdf-powerpoint-kept", new { presentations = count });
             return (false, $"내보내는 동안 PowerPoint에 다른 문서 {count}개가 열려 PowerPoint를 끄지 않고 창을 보이게 했습니다.");
         }
-        app.Quit();
+        try { app.Quit(); }
+        catch (Exception ex)
+        {
+            PptDiagnosticLog.Event("pdf-powerpoint-kept", new { error = ex.GetBaseException().Message });
+            return (false, "새로 띄운 PowerPoint를 끄지 못했습니다. 창 없이 남아 있을 수 있습니다.");
+        }
         PptDiagnosticLog.Event("pdf-powerpoint-quit", new { });
         return (true, null);
     }
