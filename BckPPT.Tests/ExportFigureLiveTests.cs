@@ -13,7 +13,7 @@ namespace BckPPT.Tests;
 /// <summary>
 /// 실제 PowerPoint로 export_figure를 돌려 본다. 먼저 합성 문서를 만든다:
 /// <c>python BckPPT.Tests/make_export_figure_deck.py 폴더</c>. 그 폴더를 BCKPPT_LIVE_FIGURE에 주면 돈다.
-/// 문서는 모두 창 없이 열고 닫는다. PowerPoint에 열려 있던 사용자 문서는 상태만 읽어 전후가 같은지 본다.
+/// 준비할 때 합성 문서의 창이 잠깐 뜨고, 시험은 창 없이 열고 닫는다. PowerPoint에 열려 있던 사용자 문서는 상태만 읽어 전후가 같은지 본다.
 /// BCKPPT_LIVE_FIGURE_WINDOW=1이면 합성 문서를 창에 열어 보고 있던 쪽이 그대로인지도 본다(창이 잠깐 뜬다).
 /// </summary>
 [Collection("PptDiagnosticLog")]
@@ -55,6 +55,7 @@ public sealed class ExportFigureLiveTests
 
         try
         {
+            app.Visible = -1;
             Prepare(app, deck);
             string before = Describe(app);
             byte[] original = File.ReadAllBytes(deck);
@@ -113,7 +114,6 @@ public sealed class ExportFigureLiveTests
             bool window = Environment.GetEnvironmentVariable("BCKPPT_LIVE_FIGURE_WINDOW") == "1";
             string opened = Path.Combine(run, "열린 문서.pptx");
             File.Copy(deck, opened);
-            if (window) app.Visible = -1;
             string beside = Path.Combine(run, "옆 문서.pptx");   // 도구의 대상이 아닌데 열려 있는 문서
             File.Copy(deck, beside);
             dynamic other = app.Presentations.Open(beside, 0, 0, window ? -1 : 0);
@@ -249,7 +249,7 @@ public sealed class ExportFigureLiveTests
     /// <summary>시험이 띄운 PowerPoint를 끈다. 사용자 문서가 하나라도 있으면 둔다.</summary>
     private static void QuitIfEmpty(dynamic app)
     {
-        try { if ((int)app.Presentations.Count == 0) app.Quit(); } catch { }
+        try { if ((int)app.Presentations.Count == 0 && (int)app.Windows.Count == 0) app.Quit(); } catch { }
     }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
@@ -261,7 +261,7 @@ public sealed class ExportFigureLiveTests
     /// </summary>
     private static void Prepare(dynamic app, string deck)
     {
-        dynamic prs = app.Presentations.Open(deck, 0, 0, 0);
+        dynamic prs = app.Presentations.Open(deck, 0, 0, -1);   // 창이 있어야 SmartArt 목록이 생긴다
         try
         {
             prs.Designs[1].Name = "SECRET-MASTER";

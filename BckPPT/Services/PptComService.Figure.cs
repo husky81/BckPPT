@@ -1,5 +1,4 @@
 using System.IO;
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using BckPPT.Models;
 using BckPPT.PowerPoint;
@@ -23,42 +22,36 @@ public partial class PptComService
     private static FigureExtraction ExtractFigureWith(Func<object?> findRunning, Func<object> start, FigureExtractRequest request, CancellationToken cancellationToken)
         => RunOnStaLong(() =>
         {
-            bool started = false;
-            try { return ExtractFigureOnSta(findRunning, start, request, cancellationToken, ref started); }
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return OnThreadThatCanEnd(findRunning() is null, () => ExtractFigureOnSta(findRunning, start, request, cancellationToken));
+            }
             finally
             {
-                // Quit만으로는 PowerPoint 프로세스가 끝나지 않는다. 쪽·도형을 가리키는 COM 참조가 남아 있으면 GC 때까지 떠 있다.
-                if (started) { GC.Collect(); GC.WaitForPendingFinalizers(); }
                 // 시간 초과로 부른 쪽이 이미 돌아갔으면 여기서 치운다.
                 if (cancellationToken.IsCancellationRequested) FigureExporter.DeleteWork(request.WorkDirectory);
             }
         }, request.Timeout ?? DefaultPdfTimeout, nameof(ExtractFigure));
 
-    // 따로 둔 메서드여야 돌아온 뒤 GC가 COM 참조를 거둘 수 있다.
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static FigureExtraction ExtractFigureOnSta(Func<object?> findRunning, Func<object> start, FigureExtractRequest request, CancellationToken ct, ref bool started)
+    private static FigureExtraction ExtractFigureOnSta(Func<object?> findRunning, Func<object> start, FigureExtractRequest request, CancellationToken ct)
     {
-        ct.ThrowIfCancellationRequested();
         dynamic? app = findRunning();
-        bool quitLater = false;
+        bool started = app is null;
         if (app is null)
         {
             app = start();
-            started = quitLater = true;
             PptDiagnosticLog.Event("figure-started-powerpoint", new { request.PresentationPath });
         }
         try
         {
             FigureExtraction result = ExtractFigureCore(app, request, ct);
-            if (!quitLater) return result;
-            quitLater = false;
-            ReleaseComReferences();
+            if (!started) return result;
+            started = false;
             (bool Quit, string? Note) quit = QuitStartedPowerPoint(app);
             return quit.Note is { } note ? result with { Notes = [.. result.Notes, note] } : result;
         }
-        finally { if (quitLater) { ReleaseComReferences(); try { QuitStartedPowerPoint(app); } catch { } } }
-
-        static void ReleaseComReferences() { GC.Collect(); GC.WaitForPendingFinalizers(); }
+        finally { if (started) { try { QuitStartedPowerPoint(app); } catch { } } }
     }
 
     private static FigureExtraction ExtractFigureCore(dynamic app, FigureExtractRequest request, CancellationToken ct)
