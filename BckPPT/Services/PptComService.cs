@@ -51,6 +51,7 @@ public partial class PptComService : IPptComService
         public string Path = path;
         public int Leases;
         public bool DeferredSave;
+        public bool OpenedReadOnly;
         public bool Pending;
     }
 
@@ -89,7 +90,7 @@ public partial class PptComService : IPptComService
             PptDiagnosticLog.Event("open-failed", new { path, operation = CurrentOperation, caller = CurrentCaller, elapsedMs = watch.ElapsedMilliseconds, error = ex.ToString() });
             throw;
         }
-        var owned = new OwnedPresentation(prs, Path.GetFullPath(path));
+        var owned = new OwnedPresentation(prs, Path.GetFullPath(path)) { OpenedReadOnly = readOnly == MsoTrue };
         Owned.Add(owned);
         try
         {
@@ -148,6 +149,13 @@ public partial class PptComService : IPptComService
                     LogOwned("deferred-save-complete", owned);
                 }
                 stage = "check-saved";
+                // 읽기만 하려고 창 없이 연 문서도 쪽을 그리거나 도형을 읽는 것만으로 저장 안 됨이 된다(2026-11-20 ExportMarkdown).
+                // 사용자가 고칠 수 없었던 문서라 버려도 된다. 그대로 두면 창 없이 남아 파일을 잡는다.
+                if (owned.OpenedReadOnly && !owned.DeferredSave && (int)prs.Saved != MsoTrue)
+                {
+                    LogOwned("close-discard-readonly", owned);
+                    prs.Saved = MsoTrue;
+                }
                 bool saved = (int)prs.Saved == MsoTrue;
                 LogOwned("close-inspected", owned, $"windows={windows} saved={saved}");
                 if (!saved)
@@ -1149,7 +1157,8 @@ public partial class PptComService : IPptComService
     /// <summary>
     /// 고른 쪽만 내보낸다(slides는 숨긴 쪽을 이미 뺀 목록). PowerPoint는 PrintOptions.Ranges에 범위를 여럿 넣어도
     /// 첫 범위만 내보내므로(2026-11-19 확인), 이어진 쪽 묶음마다 따로 내보내 PdfPig로 합친다.
-    /// 문서를 고치지 않는다 — 범위를 넣었던 PrintOptions와 저장 표시는 되돌린다.
+    /// 문서를 고치지 않는다 — 범위를 넣었던 PrintOptions는 되돌린다. 저장 표시는 범위를 바꾼 그 자리에서만 되돌린다:
+    /// 내보내는 동안(길면 몇 분) 사용자가 고쳤는데 끝에 「저장됨」으로 바꾸면, 닫을 때 묻지 않아 고침을 잃는다.
     /// </summary>
     private static void ExportPdfRuns(dynamic prs, string output, IReadOnlyList<int> slides, bool includeHidden)
     {
@@ -1160,8 +1169,6 @@ public partial class PptComService : IPptComService
             else runs.Add((i, i));
         }
 
-        bool wasSaved = true;
-        try { wasSaved = (int)prs.Saved == MsoTrue; } catch { }
         dynamic options = prs.PrintOptions;
         var oldRanges = new List<(int, int)>();
         int oldRangeType = PpPrintAll;
@@ -1180,8 +1187,12 @@ public partial class PptComService : IPptComService
                 string target = runs.Count == 1 ? output
                     : Path.Combine(Path.GetTempPath(), $"bckppt-pdf-{Guid.NewGuid():N}.pdf");
                 if (runs.Count > 1) parts.Add(target);
-                options.Ranges.ClearAll();
-                dynamic range = options.Ranges.Add(from, to);
+                dynamic? range = null;
+                KeepSavedFlag(prs, (Action)(() =>
+                {
+                    options.Ranges.ClearAll();
+                    range = options.Ranges.Add(from, to);
+                }));
                 ExportFixedFormat(prs, target, includeHidden, range, PpPrintSlideRange);
             }
             if (runs.Count > 1)
@@ -1192,13 +1203,24 @@ public partial class PptComService : IPptComService
             foreach (var part in parts) { try { File.Delete(part); } catch { } }
             try
             {
-                options.Ranges.ClearAll();
-                foreach (var (from, to) in oldRanges) options.Ranges.Add(from, to);
-                options.RangeType = oldRangeType;
+                KeepSavedFlag(prs, (Action)(() =>
+                {
+                    options.Ranges.ClearAll();
+                    foreach (var (from, to) in oldRanges) options.Ranges.Add(from, to);
+                    options.RangeType = oldRangeType;
+                }));
             }
             catch (Exception ex) { PptDiagnosticLog.Event("pdf-restore-ranges-failed", new { error = ex.GetBaseException().Message }); }
-            if (wasSaved) { try { prs.Saved = MsoTrue; } catch { } }
         }
+    }
+
+    /// <summary>문서 내용이 아닌 설정을 잠깐 바꾸는 일. 바로 앞에서 저장됨이 확실했을 때만 저장됨으로 되돌린다.</summary>
+    private static void KeepSavedFlag(dynamic prs, Action change)
+    {
+        bool saved = false;
+        try { saved = (int)prs.Saved == MsoTrue; } catch { }
+        try { change(); }
+        finally { if (saved) { try { prs.Saved = MsoTrue; } catch { } } }
     }
 
     /// <summary>
@@ -1222,18 +1244,38 @@ public partial class PptComService : IPptComService
             false);                  // UseISO19005_1
     }
 
-    /// <summary>BckPPT가 PDF 때문에 새로 띄운 PowerPoint를 끈다. 그 사이 다른 문서가 열렸으면 끄지 않고 보이게 한다.</summary>
+    /// <summary>
+    /// BckPPT가 새로 띄운 PowerPoint를 끈다. PowerPoint는 한 프로세스라 그 사이 사용자가 열면 같은 것을 쓴다 —
+    /// 문서가 있거나 창이 보이거나, 문서 수를 읽지 못해 알 수 없으면 끄지 않는다.
+    /// </summary>
     private static (bool Quit, string? Note) QuitStartedPowerPoint(dynamic app)
     {
-        int count = 0;
-        try { count = (int)app.Presentations.Count; } catch { }
+        RetryPendingCloses();   // 우리가 닫지 못한 문서를 사용자 문서로 세지 않게
+        int count;
+        bool visible;
+        try { count = (int)app.Presentations.Count; visible = (int)app.Visible == MsoTrue; }
+        catch (Exception ex)
+        {
+            PptDiagnosticLog.Event("pdf-powerpoint-kept", new { error = ex.GetBaseException().Message });
+            return (false, "PowerPoint가 응답하지 않아 사용자 문서가 있는지 알 수 없어 끄지 않았습니다. 창 없이 남아 있을 수 있습니다.");
+        }
+        if (count == 0 && visible)
+        {
+            PptDiagnosticLog.Event("pdf-powerpoint-kept", new { presentations = 0, visible });
+            return (false, "PowerPoint 창이 열려 있어 끄지 않았습니다.");
+        }
         if (count > 0)
         {
             try { app.Visible = MsoTrue; } catch { }
             PptDiagnosticLog.Event("pdf-powerpoint-kept", new { presentations = count });
             return (false, $"내보내는 동안 PowerPoint에 다른 문서 {count}개가 열려 PowerPoint를 끄지 않고 창을 보이게 했습니다.");
         }
-        app.Quit();
+        try { app.Quit(); }
+        catch (Exception ex)
+        {
+            PptDiagnosticLog.Event("pdf-powerpoint-kept", new { error = ex.GetBaseException().Message });
+            return (false, "새로 띄운 PowerPoint를 끄지 못했습니다. 창 없이 남아 있을 수 있습니다.");
+        }
         PptDiagnosticLog.Event("pdf-powerpoint-quit", new { });
         return (true, null);
     }

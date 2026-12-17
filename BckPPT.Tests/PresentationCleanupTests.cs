@@ -4,6 +4,7 @@ using BckPPT.Services;
 
 namespace BckPPT.Tests;
 
+[Collection("PptDiagnosticLog")]   // 같은 COM 스레드·소유 목록을 쓰는 시험과 겹치지 않게
 public sealed class PresentationCleanupTests : IDisposable
 {
     private static readonly Type Service = typeof(PptComService);
@@ -12,7 +13,7 @@ public sealed class PresentationCleanupTests : IDisposable
     private readonly string path = Path.Combine(Path.GetTempPath(), $"bckppt_로그_{Guid.NewGuid():N}.tmp");
     public PresentationCleanupTests() { File.WriteAllText(path, ""); }
     public void Dispose() { Owned.Clear(); File.Delete(path); }
-    private FakePresentation Open(FakeApp app) => (FakePresentation)Call("OpenOwned", app, path, -1, 0, 0);
+    private FakePresentation Open(FakeApp app, bool readOnly = false) => (FakePresentation)Call("OpenOwned", app, path, readOnly ? -1 : 0, 0, 0);
 
     [Fact]
     public void ExistingHiddenUserDocumentIsNeverClosed()
@@ -170,8 +171,101 @@ public sealed class PresentationCleanupTests : IDisposable
         Assert.True(held.CanRead);
     }
 
+    [Theory]
+    [InlineData("비어 있음", 1)]
+    [InlineData("문서", 0)]
+    [InlineData("빈 창", 0)]
+    [InlineData("응답 없음", 0)]   // 문서 수를 0으로 보고 껐다
+    public void 새로_띄운_PowerPoint는_사용자가_안_쓰는_것이_확실할_때만_끈다(string state, int quits)
+    {
+        var app = new FakeApp { NotResponding = state == "응답 없음" };
+        if (state == "문서") app.Presentations.Open(path, 0, 0, 0);
+        if (state == "빈 창") app.Visible = -1;
+        var (quit, note) = ((bool, string))Call("QuitStartedPowerPoint", app);
+        Assert.Equal(quits, app.QuitCalls);
+        Assert.Equal(quits == 1, quit);
+        Assert.Equal(quits == 1, note is null);
+    }
+
+    [Theory]
+    [InlineData(-1, false, -1)]
+    [InlineData(0, false, 0)]
+    [InlineData(-1, true, 0)]   // 저장됨으로 되돌려, 닫을 때 묻지 않고 고침을 버렸다
+    public void 일부_쪽_PDF는_내보내는_동안_사용자가_고친_표시를_지우지_않는다(int before, bool edited, int after)
+    {
+        string pdf = path + ".pdf";
+        var prs = new FakePrintable { Saved = before };
+        prs.OnExport = () => { if (edited && prs.Exports == 1) prs.Saved = 0; };   // 첫 묶음을 내보내는 동안
+        prs.PrintOptions.Ranges.Add(2, 3);
+        prs.Saved = before;
+        try
+        {
+            Call("ExportPdfRuns", prs, pdf, new List<int> { 1, 3 }, false);
+            Assert.Equal(2, prs.Exports);
+            Assert.Equal(after, prs.Saved);
+            Assert.Equal((2, 3), Assert.Single(prs.PrintOptions.Ranges.Items));
+        }
+        finally { File.Delete(pdf); }
+    }
+
+    /// <summary>실제와 같이 인쇄 범위를 바꾸면 저장 안 됨이 된다.</summary>
+    public sealed class FakePrintable
+    {
+        public int Saved { get; set; } = -1;
+        public int Exports;
+        public Action OnExport;
+        public FakePrintOptions PrintOptions { get; }
+        public FakePrintable() => PrintOptions = new(this);
+        public void ExportAsFixedFormat(string path, int type, int intent, int frame, int order, int output, int hidden, object range, int rangeType,
+            string show, bool properties, bool irm, bool tags, bool bitmap, bool iso)
+        {
+            Exports++;
+            OnExport();
+            var builder = new UglyToad.PdfPig.Writer.PdfDocumentBuilder();
+            builder.AddPage(100, 100);
+            File.WriteAllBytes(path, builder.Build());
+        }
+    }
+    public sealed class FakePrintOptions(FakePrintable owner) { public int RangeType { get; set; } = 1; public FakeRanges Ranges { get; } = new(owner); }
+    public sealed record FakeRange(int Start, int End);
+    public sealed class FakeRanges(FakePrintable owner)
+    {
+        public List<(int, int)> Items { get; } = [];
+        public int Count => Items.Count;
+        public FakeRange Item(int i) => new(Items[i - 1].Item1, Items[i - 1].Item2);
+        public void ClearAll() { Items.Clear(); owner.Saved = 0; }
+        public FakeRange Add(int from, int to) { Items.Add((from, to)); owner.Saved = 0; return new(from, to); }
+    }
+
+    [Fact]
+    public void 읽기_전용으로_창_없이_연_문서는_저장_안_됨이_돼도_저장하지_않고_닫는다()
+    {
+        var prs = Open(new FakeApp(), readOnly: true);
+        prs.Saved = 0;
+        Call("SafeClose", prs);
+        Assert.Equal(1, prs.CloseCalls);
+        Assert.Equal(0, prs.SaveCalls);
+        Assert.Empty(Owned);
+    }
+
+    [Fact]
+    public void 읽기_전용으로_연_문서도_사용자가_창을_열었으면_두고_표시도_바꾸지_않는다()
+    {
+        var prs = Open(new FakeApp(), readOnly: true);
+        prs.Saved = 0;
+        prs.Windows.Count = 1;
+        Call("SafeClose", prs);
+        Assert.Equal(0, prs.CloseCalls);
+        Assert.Equal(0, prs.Saved);
+    }
+
     public sealed class FakeApp
     {
+        private int _visible;
+        public bool NotResponding;
+        public int QuitCalls;
+        public int Visible { get => NotResponding ? throw new IOException("busy") : _visible; set => _visible = value; }
+        public void Quit() => QuitCalls++;
         public FakeCollection Presentations { get; }
         public FakeApp() { Presentations = new(this); }
     }
