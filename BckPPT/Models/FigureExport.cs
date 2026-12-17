@@ -1,0 +1,69 @@
+namespace BckPPT.Models;
+
+/// <summary>
+/// 쪽을 떼어 낼 요청. 지금은 한 쪽만 받지만 목록으로 둔다 — 나중에 쪽 범위를 받아도 결과 모양이 바뀌지 않는다.
+/// </summary>
+/// <param name="PresentationPath">원래 문서. 저장한 적 없는 열린 문서면 PowerPoint가 보이는 이름.</param>
+/// <param name="WorkDirectory">만든 파일을 두는 임시 폴더(부르는 쪽이 만들고 지운다).</param>
+/// <param name="Targets">마지막에 파일을 둘 자리. PowerPoint에 열린 문서면 멈춘다.</param>
+public sealed record FigureExtractRequest(
+    string PresentationPath,
+    IReadOnlyList<int> Slides,
+    string WorkDirectory,
+    int LongEdgePx,
+    IReadOnlyList<string> Targets,
+    TimeSpan? Timeout = null);
+
+/// <summary>떼어 낸 쪽 하나. SourcePng는 원래 문서에서, FigurePng는 떼어 낸 PPTX에서 같은 크기로 구운 것.</summary>
+public sealed record FigurePage(int OriginSlide, string SourcePng, string FigurePng, bool WasHidden);
+
+/// <summary>떼어 낸 쪽에 보이는 글이 쓰는 글꼴과 처음 나온 자리.</summary>
+public sealed record FigureFontUse(string FontName, string Where);
+
+public sealed record FigureExtraction(
+    string PptxPath,
+    string PdfPath,
+    IReadOnlyList<FigurePage> Pages,
+    float SlideWidth,
+    float SlideHeight,
+    int SourceSlideCount,
+    IReadOnlyList<FigureFontUse> Fonts,
+    string PowerPointVersion,
+    string SourceName,
+    bool FromOpenDocument,
+    bool HadUnsavedChanges,
+    IReadOnlyList<string> Notes);
+
+/// <summary>두 렌더의 차이. 영역은 쪽 좌표(pt).</summary>
+public sealed record RenderDifference(long DifferentPixels, double Ratio, double Left, double Top, double Width, double Height);
+
+/// <summary>떼어 낸 PPTX에 남아 있는, 화면에는 안 보이는 정보.</summary>
+/// <param name="Kind">chart_data · cropped_picture · external_link · ole_object · hidden_shape · tag · path_text · custom_xml · document_property</param>
+/// <param name="Slide">떼어 낸 PPTX 안의 쪽 번호. 문서 전체에 딸린 것이면 null.</param>
+/// <param name="Name">도형·속성 이름.</param>
+/// <param name="Detail">사용자에게 보일 설명(경로·값 포함).</param>
+/// <param name="ManifestDetail">json에 적을 설명. 파일과 함께 남에게 갈 수 있어 경로와 속성 값은 빼고 적는다.</param>
+public sealed record FigureLeftover(string Kind, int? Slide, string Name, string Detail, string ManifestDetail);
+
+public sealed record FigureExportOptions(
+    string PresentationPath,
+    IReadOnlyList<int> Slides,
+    string OutputDirectory,
+    string Name,
+    int LongEdgePx = 4000,
+    bool AllowMissingFonts = false,
+    bool AllowRenderDiff = false,
+    bool Overwrite = false);
+
+public sealed record FigureExportResult(
+    string PptxPath,
+    string PngPath,
+    string PdfPath,
+    string JsonPath,
+    int PngWidth,
+    int PngHeight,
+    FigureExtraction Extraction,
+    IReadOnlyList<FigureFontUse> MissingFonts,
+    IReadOnlyList<RenderDifference?> Differences,
+    IReadOnlyList<FigureLeftover> Leftovers,
+    TimeSpan Elapsed);

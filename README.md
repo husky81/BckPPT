@@ -111,6 +111,12 @@ bckhwp 레포 `src/BckHwpMcp/McpClientRegistration.cs`의 사본입니다
   안 열린 파일은 읽기 전용·창 없이 열어 내보내고 닫습니다. 숨긴 쪽은 기본 제외, `slides`("1-5,8")로 일부만(떨어진 묶음은
   묶음마다 내보내 PdfPig로 합침), 같은 이름 PDF가 있으면 `overwrite` 없이는 멈춥니다. PowerPoint가 꺼져 있었으면 띄웠다 끕니다.
   시간 제한은 기본 600초(`timeout_seconds`)로 다른 COM 작업의 45초와 따로입니다.
+- `export_figure`는 한 쪽을 1쪽 PPTX·PNG(긴 변 4000px)·PDF·json 한 벌로 떼어 냅니다(셀독스 그림의 원본용). 사본에서 나머지 쪽·구역·
+  발표자 노트·댓글·쓰지 않는 마스터와 레이아웃·원래 첫 쪽의 미리보기 그림을 지우고, 다 된 PPTX에서 PNG·PDF를 굽습니다. 원래 문서에는 사본 저장과
+  렌더만 부릅니다. 원래 쪽과 픽셀이 다르거나(쪽 번호가 1로 바뀌는 등) 이 PC에 없는 글꼴이 있으면 파일을 남기지 않고 멈추며,
+  `allow_render_diff`·`allow_missing_fonts`로 허락하면 진행하고 json에 남깁니다. 차트의 엑셀 자료·가려진 그림·바깥 링크·OLE·숨긴 도형·문서 속성은
+  지우지 않고 결과에 알립니다(json에는 경로와 속성 값을 뺍니다). json은 쪽마다 다른 것을 `slides` 배열에 두어, 쪽 범위를 받게 되어도 모양이 같습니다.
+  실제 PowerPoint 시험은 `BckPPT.Tests/ExportFigureLiveTests.cs` 머리말을 보세요.
 - 그림: `add_picture`(칸에 cover·contain·stretch, crop 비율), `add_pictures_in_box`(칸을 n등분해 나란히,
   `rows`·`columns` 격자, 「[그림 삽입]」 글상자 자리에 바꿔 넣기), `replace_picture`(같은 자리·크기·Z순서·이름).
   자르기는 PowerPoint 자르기라 원본이 남습니다. `focus`·`zoom`으로 보여 줄 부분을 고르고, `set_picture_crop`으로

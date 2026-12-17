@@ -296,6 +296,13 @@ public sealed class FakePptComService : IPptComService
     public PdfExportRequest? LastPdfRequest;
     public Func<PdfExportRequest, PdfExportResult>? OnExportPdf;
     public PdfExportResult ExportPdf(PdfExportRequest request) { LastPdfRequest = request; return OnExportPdf?.Invoke(request) ?? throw new NotSupportedException(); }
+    public FigureExtractRequest? LastFigureRequest;
+    public Func<FigureExtractRequest, FigureExtraction>? OnExtractFigure;
+    public FigureExtraction ExtractFigure(FigureExtractRequest request, CancellationToken cancellationToken = default)
+    {
+        LastFigureRequest = request;
+        return OnExtractFigure?.Invoke(request) ?? throw new NotSupportedException();
+    }
     public Task<AutoFitResult> AutoFitAsync(string presentationPath, IProgress<string>? progress = null) => throw new NotSupportedException();
     public Task FixShapeAsync(string presentationPath, int slideIndex, string shapeName, IProgress<string>? progress = null) => throw new NotSupportedException();
     public Task NavigateToShapeAsync(string presentationPath, int slideIndex, string shapeName) => throw new NotSupportedException();

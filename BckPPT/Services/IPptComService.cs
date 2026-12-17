@@ -32,6 +32,11 @@ public interface IPptComService
     /// 아니면 읽기 전용·창 없이 열었다 닫는다. PowerPoint를 새로 띄웠으면 끝에 끈다.
     /// </summary>
     PdfExportResult ExportPdf(PdfExportRequest request);
+    /// <summary>
+    /// 고른 쪽만 남긴 PPTX 사본과, 그 사본에서 구운 PNG·PDF를 WorkDirectory에 만든다. 원래 문서는 고치거나 저장하지 않는다
+    /// (열린 문서면 저장 안 한 고침까지 담는다). 취소되면 다음 단계에서 멈추고 WorkDirectory를 지운다.
+    /// </summary>
+    FigureExtraction ExtractFigure(FigureExtractRequest request, CancellationToken cancellationToken = default);
 
     Task<AutoFitResult> AutoFitAsync(string presentationPath, IProgress<string>? progress = null);
     Task FixShapeAsync(string presentationPath, int slideIndex, string shapeName,

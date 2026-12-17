@@ -9,7 +9,7 @@ using Microsoft.Win32;
 
 namespace BckPPT.Services;
 
-public class PptComService : IPptComService
+public partial class PptComService : IPptComService
 {
     private const int MsoTrue  = -1;
     private const int MsoFalse =  0;

@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using BckPPT.Agent.Tools;
 using BckPPT.Llm;
 using BckPPT.Models;
+using BckPPT.PowerPoint;
 using BckPPT.Services;
 
 namespace BckPPT.Mcp;
@@ -86,6 +87,26 @@ public sealed class McpToolCatalog
                     ["timeout_seconds"] = new JsonObject { ["type"] = "integer", ["description"] = "최대 기다릴 초(기본 600, 30~3600)" },
                 },
             }), ExportPdf);
+        Add("export_figure",
+            "한 쪽을 떼어 1쪽짜리 PPTX와 그것을 구운 PNG·PDF·기록(json)을 한 벌로 만든다. 셀독스 그림처럼 원본 PPT를 함께 보관할 때 쓴다. " +
+            "열린 문서는 저장 안 한 고침까지 담고, 원래 문서는 고치거나 저장하지 않는다. 발표자 노트·댓글·쓰지 않는 마스터와 레이아웃은 뺀다. " +
+            "이 PC에 없는 글꼴이 있거나 떼어 낸 모양이 원래 쪽과 다르면(예: 쪽 번호가 1로 바뀜) 파일을 남기지 않고 멈춘다 — " +
+            "allow_ 인자는 그 이유를 사용자에게 알리고 허락받은 뒤에만 준다. " +
+            "결과의 「남아 있는 정보」(차트의 엑셀 자료·가려진 그림·바깥 링크·작성자 등)는 지우지 않으니 사용자에게 전한다",
+            WithFile(new JsonObject
+            {
+                ["type"] = "object",
+                ["properties"] = new JsonObject
+                {
+                    ["slide"] = new JsonObject { ["type"] = "integer", ["description"] = "떼어 낼 쪽 번호(1부터)" },
+                    ["output_dir"] = Str("네 파일을 둘 폴더 절대 경로(없으면 만든다)"),
+                    ["name"] = Str("확장자 없는 파일 이름. 비우면 「문서 이름_p쪽번호」"),
+                    ["long_edge_px"] = new JsonObject { ["type"] = "integer", ["description"] = $"PNG 긴 변 픽셀(기본 4000, {FigureExporter.MinLongEdge}~{FigureExporter.MaxLongEdge})" },
+                    ["allow_missing_fonts"] = new JsonObject { ["type"] = "boolean", ["description"] = "없는 글꼴이 다른 글꼴로 그려져도 진행(기본 false, json에 남는다)" },
+                    ["allow_render_diff"] = new JsonObject { ["type"] = "boolean", ["description"] = "떼어 낸 모양이 원래 쪽과 달라도 진행(기본 false, json에 남는다)" },
+                    ["overwrite"] = new JsonObject { ["type"] = "boolean", ["description"] = "같은 이름의 파일이 있으면 덮어쓰기(기본 false). 원래 문서는 덮어쓰지 않는다" },
+                },
+            }, "slide", "output_dir"), ExportFigure);
         Add("render_slide", "슬라이드를 PNG로 렌더해 그림으로 돌려준다. 고친 뒤 넘침·겹침을 눈으로 확인할 때 쓴다",
             WithFile(Schema(("slide", "integer", "쪽 번호(1부터)")), "slide"), RenderSlide);
         Add("render_slides",
@@ -782,6 +803,50 @@ public sealed class McpToolCatalog
         if (r.StartedPowerPoint)
             text.AppendLine(r.QuitPowerPoint ? "- PowerPoint가 꺼져 있어 띄웠다가 끝나고 껐습니다." : $"- {r.Note}");
         else if (r.Note is { Length: > 0 }) text.AppendLine($"- {r.Note}");
+        return McpToolResult.Ok(text.ToString().TrimEnd());
+    }
+
+    private async Task<McpToolResult> ExportFigure(JsonElement args, CancellationToken ct)
+    {
+        var path = ResolveFile(args);
+        int slide = ToolArgs.Int(args, "slide");
+        var directory = ToolArgs.OptionalString(args, "output_dir")?.Trim().Trim('"') ?? "";
+        if (!Path.IsPathFullyQualified(directory)) throw new AgentToolException("output_dir은 절대 경로여야 합니다.");
+        var name = ToolArgs.OptionalString(args, "name") is { Length: > 0 } n ? n : $"{Path.GetFileNameWithoutExtension(path)}_p{slide}";
+        var options = new FigureExportOptions(path, [slide], directory, name,
+            LongEdgePx: ToolArgs.OptionalInt(args, "long_edge_px") ?? 4000,
+            AllowMissingFonts: ToolArgs.OptionalBool(args, "allow_missing_fonts") == true,
+            AllowRenderDiff: ToolArgs.OptionalBool(args, "allow_render_diff") == true,
+            Overwrite: ToolArgs.OptionalBool(args, "overwrite") == true);
+
+        FigureExportResult r;
+        try { r = await Task.Run(() => new FigureExporter(_ppt).Export(options, ct), ct); }
+        catch (FigureRefusedException ex) { return McpToolResult.Error($"멈췄습니다. 파일은 만들지 않았습니다.\n{ex.Message}"); }
+        catch (PptComTimeoutException ex) { return McpToolResult.Error($"{ex.Message} 파일은 만들지 않았습니다."); }
+        catch (System.Runtime.InteropServices.COMException ex)
+        {
+            return McpToolResult.Error($"PowerPoint가 쪽을 떼어 내지 못했습니다: {ex.GetBaseException().Message} 파일은 만들지 않았습니다. " +
+                                       "PowerPoint에 대화상자가 떠 있거나 글을 고치는 중이면 마친 뒤 다시 부르세요.");
+        }
+
+        var made = r.Extraction;
+        var text = new StringBuilder();
+        text.AppendLine($"{made.SourceName} {slide}쪽을 떼어 냈습니다: {directory} ({r.Elapsed.TotalSeconds:0.0}초)");
+        foreach (var file in new[] { r.PptxPath, r.PngPath, r.PdfPath, r.JsonPath })
+            text.AppendLine($"- {Path.GetFileName(file)} {FormatBytes(SafeLength(file))}" + (file == r.PngPath ? $", {r.PngWidth}×{r.PngHeight}px" : ""));
+        if (made.HadUnsavedChanges) text.AppendLine("- 열린 문서의 저장 안 한 고침까지 담았습니다(문서는 저장하지 않음).");
+        if (made.Pages.Any(p => p.WasHidden)) text.AppendLine("- 원래 숨긴 쪽이라 떼어 낸 PPTX에서는 숨김을 풀었습니다.");
+        text.AppendLine(r.Differences.FirstOrDefault(d => d is not null) is { } diff
+            ? $"- 주의: 원래 쪽과 다르지만 허락을 받아 진행했습니다(왼쪽 {diff.Left}·위 {diff.Top}에서 {diff.Width}×{diff.Height}pt 안)."
+            : "- 원래 쪽과 렌더가 같습니다.");
+        if (r.MissingFonts.Count > 0)
+            text.AppendLine($"- 주의: 없는 글꼴이 다른 글꼴로 그려졌습니다(허락받음): {string.Join(", ", r.MissingFonts.Select(f => f.FontName))}");
+        foreach (var note in made.Notes) text.AppendLine($"- {note}");
+        if (r.Leftovers.Count > 0)
+        {
+            text.AppendLine("남아 있는 정보(지우지 않음 — 파일을 남에게 주기 전에 확인. 작성자·제목은 PDF에도 들어 있음):");
+            foreach (var l in r.Leftovers) text.AppendLine($"- {l.Name}: {l.Detail}");
+        }
         return McpToolResult.Ok(text.ToString().TrimEnd());
     }
 
