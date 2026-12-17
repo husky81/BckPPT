@@ -1065,7 +1065,7 @@ public partial class PptComService : IPptComService
             throw new IOException($"같은 이름의 PDF가 이미 있습니다: {output}. 덮어쓰려면 overwrite=true를 주세요.");
         Directory.CreateDirectory(Path.GetDirectoryName(output)!);
 
-        return RunOnStaLong(() =>
+        return RunOnStaLong(() => OnThreadThatCanEnd(TryGetActiveInstance() is null, () =>
         {
             var watch = Stopwatch.StartNew();
             dynamic? app = TryGetActiveInstance();
@@ -1151,7 +1151,33 @@ public partial class PptComService : IPptComService
                 if (started) { try { QuitStartedPowerPoint(app); } catch { } }
                 throw;
             }
-        }, request.Timeout ?? DefaultPdfTimeout);
+        }), request.Timeout ?? DefaultPdfTimeout);
+    }
+
+    /// <summary>
+    /// PowerPoint를 새로 띄울 일은 따로 만든 STA 스레드에서 하고 그 스레드를 끝낸다. COM 스레드(StaDispatcher)는 앱이 켜진 동안 끝나지 않아,
+    /// 거기 남은 문서·도형 참조가 Quit 뒤에도 PowerPoint 프로세스를 붙잡는다(2026-12-17 실측: GC로도 다 놓지 못했고 3분 뒤에도 남았다).
+    /// 스레드가 끝나면 참조가 모두 풀린다. 기다리는 동안 COM 스레드가 막혀 있으므로 작업 순서는 그대로다.
+    /// </summary>
+    private static T OnThreadThatCanEnd<T>(bool separate, Func<T> work)
+    {
+        if (!separate) return work();
+        T result = default!;
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? error = null;
+        var (operation, caller, before) = (CurrentOperation, CurrentCaller, Owned.ToArray());
+        var thread = new Thread(() =>
+        {
+            (CurrentOperation, CurrentCaller) = (operation, caller);
+            try { result = work(); }
+            catch (Exception ex) { error = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex); }
+        }) { Name = "COM-STA-once", IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        // 끝내 닫지 못한 문서는 참조가 끊겨 다시 닫을 수 없다. 목록에 두면 작업마다 헛되이 다시 시도한다.
+        foreach (var owned in Owned.Except(before).ToArray()) { LogOwned("close-abandoned", owned); Owned.Remove(owned); }
+        error?.Throw();
+        return result;
     }
 
     /// <summary>

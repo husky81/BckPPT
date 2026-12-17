@@ -259,6 +259,26 @@ public sealed class PresentationCleanupTests : IDisposable
         Assert.Equal(0, prs.Saved);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void 새로_띄울_일은_끝나는_STA_스레드에서_하고_오류를_그대로_전한다(bool fail)
+    {
+        Thread used = null;
+        Func<int> work = () =>
+        {
+            used = Thread.CurrentThread;
+            Assert.Equal(ApartmentState.STA, used.GetApartmentState());
+            Open(new FakeApp()).Failures = 99;   // 닫지 못한 문서
+            return fail ? throw new InvalidOperationException("까닭") : 7;
+        };
+        var run = Service.GetMethod("OnThreadThatCanEnd", BindingFlags.NonPublic | BindingFlags.Static)!.MakeGenericMethod(typeof(int));
+        if (fail) Assert.Equal("까닭", Assert.Throws<TargetInvocationException>(() => run.Invoke(null, [true, work])).InnerException!.Message);
+        else Assert.Equal(7, run.Invoke(null, [true, work]));
+        Assert.False(used.IsAlive);
+        Assert.Empty(Owned);
+    }
+
     public sealed class FakeApp
     {
         private int _visible;
